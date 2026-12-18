@@ -1,6 +1,6 @@
 /** 0.3.0-rc.4 的参数、鉴权、重连及托管生命周期。只使用临时目录和自建回环服务。 */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -36,9 +36,8 @@ for (const method of ['settings/describe', 'models/catalog', 'llm/listProviders'
 assert.deepEqual(toWirePayload('settings/update', { ns: 'agent-default-model', patch: {} }),
   { args: { ns: 'agent-default-model', patch: {} } })
 assert.deepEqual(toWirePayload('credentials/describe'), { args: { refs: [] } })
-assert.deepEqual(toWirePayload('llm/discoverModels', { baseURL: 'x' }), { args: { settingsNs: 'llm-pi-ai', request: { baseURL: 'x' } } })
-assert.deepEqual(toWirePayload('llm/discoverModels', { settingsNs: 'custom', api: 'y' }),
-  { args: { settingsNs: 'custom', request: { api: 'y' } } })
+assert.deepEqual(toWirePayload('settings/replace', { ns: 'agent-default-model', section: { provider: 'x', model: 'y' } }),
+  { args: { ns: 'agent-default-model', section: { provider: 'x', model: 'y' } } })
 const prompt = { sessionId, mode: 'steer', content: [], requestId: 'supplied' }
 assert.deepEqual(toWirePayload('session/prompt', prompt), { args: { request: prompt } })
 const generated = toWirePayload('session/prompt', { sessionId }).args.request
@@ -323,6 +322,24 @@ try {
   assert.equal(manager.status().pid, null)
   assert.equal(manager.webUiUrl(), null)
   console.log('✓ 分段启动行、日志脱敏、崩溃重启、事件连接换代与主动停止')
+  // 模拟 rc.4 在叠加层出错时提前退出。即使关闭崩溃重启，也只应去掉插件重试一次。
+  const cli = join(temp, '@deepseek-ai', 'dsh', 'lib')
+  mkdirSync(cli, { recursive: true })
+  const bin = join(cli, 'bin.js')
+  writeFileSync(bin, "if (process.argv.includes('--patch')) process.exit(42)\n" + readFileSync(fixture, 'utf8'))
+  const fallback = new HarnessManager({
+    command: `"${process.execPath}" "${bin}" web`, cwd: temp, dshHome: cli,
+    autoStart: true, restartOnCrash: false, stopOnQuit: true,
+  }, join(import.meta.dirname, '..', 'plugins', 'dsh-desktop-settings'))
+  try {
+    await fallback.start()
+    await until('不带设置插件重新启动', () => fallback.state === 'running', 20000)
+    assert.equal(fallback.logs.filter(line => line.includes('不带桌面端设置插件重试')).length, 1)
+    assert.ok(fallback.logs.some(line => line.includes('退出 (42)')))
+  } finally {
+    await fallback.stop()
+  }
+  console.log('✓ 设置插件导致启动失败时只去掉本次叠加层重试一次')
   writeFileSync(fixture, 'setInterval(() => {}, 10000)')
   const now = Date.now
   try {

@@ -1840,7 +1840,7 @@ export class RemoteCommandProcessor {
     const limit = scope?.limit ?? 0
     const spent = scope?.spent ?? 0
     return `${BUDGET_DENY_PREFIX}${label}已用 ¥${spent.toFixed(2)},上限 ¥${limit.toFixed(2)},本次任务未启动。` +
-      '可在桌面端「设置 → 通用 → 用量费用」调高上限或改为「只提醒」;预算按本地日期 / 月份自动重置。'
+      '可在「设置 → 桌面端 → 用量预算」调高上限或改为「只提醒」。预算按本地日期和月份自动重置。'
   }
 
   /**

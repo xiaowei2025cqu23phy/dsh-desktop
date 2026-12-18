@@ -174,6 +174,8 @@ export class HarnessClient {
     }
   }
 
+  get modelsRevision(): number { return this.mux.modelsRevision }
+
   openMux(onFrame: MuxFrameHandler, onStatus?: (connected: boolean, error?: string) => void): () => void {
     this.lifetime.signal.throwIfAborted()
     return this.mux.subscribe(onFrame, onStatus)

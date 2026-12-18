@@ -1,0 +1,224 @@
+/**
+ * npm run test:settings 运行真实 Electron + rc.4 Web UI。
+ * 只在新建的临时目录中启动，使用空白桌面配置，不连接用户服务。
+ */
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+
+const require = createRequire(import.meta.url)
+const filename = fileURLToPath(import.meta.url)
+const root = resolve(import.meta.dirname, '..')
+
+function runIsolated() {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh desktop settings-'))
+  const home = join(dir, 'home')
+  const data = join(dir, 'DeepSeek Harness Desktop-dev')
+  const cwd = join(dir, 'workspace')
+  try {
+    for (const path of [home, data, cwd]) mkdirSync(path)
+    const bin = process.env.DSH_DESKTOP_DSH_BIN
+    const command = bin ? `"${process.execPath}" "${resolve(bin)}" web` : undefined
+    writeFileSync(join(data, 'config.json'), JSON.stringify({
+      harness: { command, cwd, dshHome: home, autoStart: true, restartOnCrash: false },
+      remote: { enabled: false }, updater: { autoCheck: false },
+    }))
+    const env = { ...process.env }
+    for (const key of Object.keys(env)) {
+      if (/^DSH_|^ELECTRON_RUN_AS_NODE|DEEPSEEK|API_KEY|^OPENAI|^ANTHROPIC/i.test(key)) delete env[key]
+    }
+    Object.assign(env, {
+      DSH_HOME: home, DSH_AGENTS_HOME: join(dir, 'agents'), DSH_SETTINGS_TEST_DIR: dir,
+      USERPROFILE: dir, HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir,
+    })
+    const result = spawnSync(String(require('electron')), [filename], {
+      cwd: root, env, windowsHide: true, stdio: 'inherit', timeout: 26 * 60_000,
+    })
+    if (result.error) throw result.error
+    assert.equal(result.status, 0, 'Electron 设置验证失败')
+    assert.ok(existsSync(join(dir, 'passed')), 'Electron 设置验证未完成，请查看上方错误')
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 300 })
+  }
+}
+
+async function until(label, test, timeout = 20000) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    if (await test()) return
+    await delay(150)
+  }
+  throw new Error('超时，未观察到' + label)
+}
+
+async function exercise(app, dir) {
+  assert.ok(dir && process.env.DSH_HOME === join(dir, 'home') && !app.isPackaged)
+  app.setPath('appData', dir)
+  app.setPath('sessionData', join(dir, 'DeepSeek Harness Desktop-dev'))
+  app.disableHardwareAcceleration()
+  /** @type {import('electron').WebContents} */
+  let host
+  /** @type {import('electron').WebContents} */
+  let guest
+  const failures = []
+  app.on('browser-window-created', (_event, win) => {
+    win.hide()
+    host = win.webContents
+    host.on('did-attach-webview', (_event, webview) => { guest = webview })
+  })
+  app.on('web-contents-created', (_event, contents) => {
+    contents.on('preload-error', (_event, _path, error) => failures.push(error.message))
+    contents.on('console-message', details => {
+      if (/slot entry crashed|uncaught (type|reference)error/i.test(details.message) ||
+        (details.level === 'error' && /dsh-desktop-settings|@dsh-desktop/i.test(details.message))) {
+        failures.push(details.message.replace(/token=[^&\s]+/gi, 'token=<redacted>').slice(0, 360))
+      }
+    })
+  })
+  require('../dist/main/index.js')
+  await app.whenReady()
+  assert.equal(app.getPath('userData'), join(dir, 'DeepSeek Harness Desktop-dev'))
+  const desktop = code => host.executeJavaScript(code, true)
+  const web = code => guest.executeJavaScript(code, true)
+  const click = id => desktop(`document.getElementById('${id}').click()`)
+  const escape = () => desktop('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))')
+  const visible = id => desktop(`document.getElementById('${id}').checkVisibility({ visibilityProperty: true })`)
+  const section = 'document.querySelector(".dsh-desktop-settings")'
+  try {
+    await until('内嵌 Harness 页面', async () => {
+      if (!host || host.isLoading()) return false
+      const status = await desktop('window.dshDesktop?.harness.getStatus()')
+      if (status?.state === 'error') throw new Error(status.error)
+      return guest && !guest.isLoading() && guest.getURL().startsWith('http://127.0.0.1:')
+    }, 22 * 60_000)
+    assert.equal(await visible('harness-view'), false)
+    assert.equal(await guest.executeJavaScript('typeof window.dshDesktop'), 'undefined')
+    for (const call of ['open("usage")', 'setEnabled("updates", true)']) {
+      const error = await guest.executeJavaScript(`(async () => {
+        try { await window.dshDesktopSettings.${call}; return "" } catch (e) { return e.message }
+      })()`)
+      assert.match(error, /需要用户操作/)
+    }
+    assert.equal(await web('window.dshDesktopSettings?.version'), 1)
+    const before = await web('window.dshDesktopSettings.read()')
+    assert.deepEqual(Object.keys(before).sort(), ['notifications', 'screensaver', 'updates'])
+    await until('官方设置入口', () => web('!!document.querySelector(\'[data-slot="sidebar.settings"]\')'), 90000)
+    await desktop('document.getElementById("btn-drawer").dispatchEvent(new MouseEvent("click", { shiftKey: true }))')
+    assert.equal(await visible('drawer-nav'), true)
+    await escape()
+    assert.equal(await visible('drawer'), false)
+    await click('btn-drawer')
+    await until('桌面端设置分区', () => web(`!!${section}`))
+    await until('顶栏收到导航确认并切到会话页', () => visible('harness-view'))
+    assert.equal(await visible('drawer'), false)
+    const labels = await web('Array.from(document.querySelectorAll(\'[data-shortcut-modal="settings"] nav button\'), b => b.textContent)')
+    assert.match(labels.at(-1), /桌面端|Desktop/)
+    assert.ok(labels.some(name => /模型|Models/.test(name)))
+    assert.equal(await web(`${section}.querySelectorAll('.dds-open').length`), 13)
+    await until('开关就绪', () => web(`${section}.querySelectorAll('[role="switch"]').length === 3`))
+    console.log('✓ 官方设置导航和顶栏直达', labels.join(' / '))
+    await click('nav-workspaces')
+    assert.equal(await visible('harness-view'), false)
+    await until('工作区状态读取完成', async () => {
+      const text = await desktop('document.getElementById("workspace-list").textContent')
+      assert.doesNotMatch(text, /加载失败/)
+      return text !== '加载中…'
+    }, 130000)
+    await click('nav-session')
+    assert.equal(await visible('harness-view'), true)
+
+    const rows = ['wallpaper', 'screensaver', 'notifications', 'usage', 'remote', 'qq', 'telegram',
+      'webhook', 'harness', 'backup', 'diagnostics', 'logs', 'updates']
+    const controls = { screensaver: 'ss-enabled', notifications: 'notify-enabled', updates: 'upd-autocheck' }
+    for (const [index, panel] of rows.entries()) {
+      const row = `${section}.querySelectorAll('.dds-row')[${index}]`
+      const toggle = `${row}.querySelector('[role="switch"]')`
+      if (controls[panel]) {
+        await web(`${toggle}.click()`)
+        await until(panel + ' 开关写入', async () => (await web('window.dshDesktopSettings.read()'))[panel] === !before[panel])
+        const stored = JSON.parse(readFileSync(join(app.getPath('userData'), 'config.json'), 'utf8'))
+        assert.equal(panel === 'updates' ? stored.updater.autoCheck : stored[panel].enabled, !before[panel])
+      }
+      await web(`${row}.querySelector('.dds-open').click()`)
+      await until('面板 ' + panel, () => desktop(`!document.getElementById('drawer').classList.contains('hidden')`))
+      assert.equal(await visible('drawer-nav'), false)
+      assert.deepEqual(await desktop(`Array.from(document.querySelectorAll('#drawer > .panel:not(.drawer-panel-hidden)'), item => item.dataset.desktopPanel)`), [panel])
+      if (panel === 'wallpaper') {
+        // 仅在临时 Electron 进程用项目图标代替文件选择对话框，真实编辑器不写入壁纸。
+        const { dialog } = require('electron')
+        const original = dialog.showOpenDialog
+        try {
+          dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [join(root, 'assets/icon.png')] })
+          await click('btn-wall-window')
+          await until('壁纸编辑器', () => visible('wall-editor'))
+          await escape()
+          assert.equal(await visible('wall-editor'), false)
+          assert.equal(await visible('drawer'), true)
+        } finally { dialog.showOpenDialog = original }
+      }
+      if (controls[panel]) {
+        const input = `document.getElementById('${controls[panel]}')`
+        await until('本地开关同步', async () => await desktop(input + '.checked') === !before[panel])
+        if (panel === 'updates') assert.equal(await visible('btn-open-release'), false)
+        await desktop(input + '.click()')
+        await until('本地开关写回', async () => (await web('window.dshDesktopSettings.read()'))[panel] === before[panel])
+      }
+      if (panel === 'wallpaper') await escape()
+      else await click(panel === 'usage' ? 'drawer-mask' : 'btn-drawer-close')
+      assert.equal(await visible('drawer'), false)
+      assert.equal(await web(`!!${section}`), true)
+      if (controls[panel]) {
+        await until('返回设置后刷新 ' + panel, async () => await web(`${toggle}.getAttribute('aria-checked')`) === String(before[panel]))
+      }
+    }
+    assert.deepEqual(await web('window.dshDesktopSettings.read()'), before)
+    console.log('✓ 13 个面板精确跳转与返回，3 个开关写入和本地读回')
+    // 只在临时 userData 里占用原子保存的临时路径，验证失败不会被当成成功。
+    const blocked = join(app.getPath('userData'), 'config.json.tmp')
+    const toggle = `${section}.querySelector('[role="switch"]')`
+    console.log('验证写入失败回滚，接下来的两次临时目录 EISDIR 错误符合预期')
+    mkdirSync(blocked)
+    try {
+      await web(toggle + '.click()')
+      await until('官方设置错误提示', () => web(`/未保存|Could not save/.test(${section}.querySelector('[role="alert"]')?.textContent)`))
+      assert.equal(await web(toggle + '.getAttribute("aria-checked")'), String(before.screensaver))
+      await web(`${section}.querySelectorAll('.dds-open')[1].click()`)
+      await until('本地屏保设置', () => visible('ss-enabled'))
+      await click('ss-enabled')
+      await until('保存失败后回滚', () => desktop(`document.querySelector('.toast-error') && document.getElementById('ss-enabled').checked === ${before.screensaver}`))
+      assert.deepEqual(await web('window.dshDesktopSettings.read()'), before)
+    } finally { rmdirSync(blocked) }
+    await click('btn-drawer-close')
+    console.log('✓ 写入失败提示与回滚、Shift 备用入口、遮罩和 Esc 逐层返回')
+    await click('btn-ob-goto-model')
+    await until('首启引导进入模型设置', () => web(`/模型|Models/.test(document.querySelector('[data-shortcut-modal="settings"] nav [aria-current]')?.textContent)`))
+    console.log('✓ 官方模型设置仍可用，首启不再跳到旧抽屉')
+    // 模拟本次文档内插件已卸载，验证未注册回调时顶栏仍可打开本地设置。
+    await web('window.dshDesktopSettings.onNavigate(() => true)()')
+    await click('btn-drawer')
+    await until('无插件时的本地抽屉', () => visible('drawer-nav'))
+    await escape()
+    console.log('✓ 插件卸载后顶栏仍能打开本地抽屉')
+    assert.deepEqual(failures, [])
+    writeFileSync(join(dir, 'passed'), 'ok')
+  } catch (error) {
+    console.error('运行时问题', failures)
+    if (guest && !guest.isDestroyed()) console.error('当前页面', await web('document.body.innerText.slice(0, 600)').catch(() => '(unavailable)'))
+    throw error
+  }
+}
+
+if (!process.versions.electron) runIsolated()
+else {
+  const { app } = require('electron')
+  // Electron 等待 ESM 入口完成才发出 ready，此处不能顶层 await app.whenReady()。
+  void exercise(app, process.env.DSH_SETTINGS_TEST_DIR).catch(error => {
+    console.error(error)
+    process.exitCode = 1
+  }).finally(() => app.quit())
+}

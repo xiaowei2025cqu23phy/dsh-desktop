@@ -4,10 +4,11 @@
 
 import { BrowserWindow } from 'electron'
 import { join } from 'node:path'
-import type { ConfigStore } from './config'
+import { attachSettingsBridge, type DesktopSettingsDeps } from './settings-bridge'
 
-export function createMainWindow(preloadPath: string, config?: ConfigStore): BrowserWindow {
-  const saved = config?.get().window ?? { width: 1280, height: 800 }
+export function createMainWindow(deps: DesktopSettingsDeps): BrowserWindow {
+  const { config } = deps
+  const saved = config.get().window ?? { width: 1280, height: 800 }
   const win = new BrowserWindow({
     width: saved.width,
     height: saved.height,
@@ -18,7 +19,7 @@ export function createMainWindow(preloadPath: string, config?: ConfigStore): Bro
     autoHideMenuBar: true,
     icon: join(__dirname, '..', '..', 'assets', 'icon.png'),
     webPreferences: {
-      preload: preloadPath,
+      preload: join(__dirname, '..', 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -26,10 +27,11 @@ export function createMainWindow(preloadPath: string, config?: ConfigStore): Bro
     },
   })
   win.setMenu(null)
+  attachSettingsBridge(win.webContents, deps)
   // 记忆窗口尺寸(防抖 500ms 落盘)。
   let resizeTimer: ReturnType<typeof setTimeout> | null = null
   const saveSize = (): void => {
-    if (config === undefined || win.isDestroyed() || win.isFullScreen()) return
+    if (win.isDestroyed() || win.isFullScreen()) return
     const [width, height] = win.getSize()
     config.update('window', { width, height })
   }

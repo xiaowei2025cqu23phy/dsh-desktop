@@ -49,10 +49,6 @@ export function toWirePayload(method: string, payload: unknown = {}): { args: Re
     }
     case 'credentials/describe':
       return { args: { refs: params.refs ?? [] } }
-    case 'llm/discoverModels': {
-      const { settingsNs = 'llm-pi-ai', ...request } = params
-      return { args: { settingsNs, request } }
-    }
     default:
       if (/^(session|workspace|skills)\//.test(method)) return { args: { request: params } }
       return { args: params }

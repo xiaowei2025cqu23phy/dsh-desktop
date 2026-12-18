@@ -166,7 +166,7 @@ const rpcMethods = (log) => log.filter(([kind]) => kind === 'rpc').map(([, metho
   const reply = await processor.handleText('telegram', '42', '任务 分析仓库', undefined)
   check('超限 block:任务被拒绝', reply.startsWith(BUDGET_DENY_PREFIX), true)
   check('超限 block:拒绝文本说明未启动', reply.includes('本次任务未启动'), true)
-  check('超限 block:拒绝文本给出恢复方式', reply.includes('用量费用'), true)
+  check('超限 block:拒绝文本给出恢复方式', reply.includes('设置 → 桌面端 → 用量预算'), true)
   check('超限 block:没有创建会话', rpcMethods(log).includes('session.create'), false)
   check('超限 block:没有下发提示词', rpcMethods(log).includes('session.prompt'), false)
 }

@@ -10,6 +10,7 @@ import { stripVTControlCharacters } from 'node:util'
 import { HarnessClient, HarnessError } from './client'
 import type { HarnessConfig } from './config'
 import { HARNESS_COMMAND, HARNESS_VERSION } from './rpc-protocol'
+import { installSettingsBundle, webPatchIndex } from './settings-bundle'
 
 export type HarnessState = 'idle' | 'starting' | 'running' | 'stopping' | 'stopped' | 'error'
 
@@ -25,10 +26,12 @@ export interface HarnessStatus {
   error: string | null
   managed: boolean
   pid: number | null
+  modelsRevision: number
 }
 
 interface ManagedProcess {
   child: ChildProcess
+  testingSettings: boolean
   file: string
   offset: number
   partial: Buffer
@@ -44,8 +47,9 @@ export class HarnessManager extends EventEmitter {
   private restartTimer?: NodeJS.Timeout
   private restartAttempts = 0
   private transition = Promise.resolve()
+  private settingsDisabled = false
 
-  constructor(private config: HarnessConfig) {
+  constructor(private config: HarnessConfig, private readonly settingsBundle?: string) {
     super()
   }
 
@@ -74,6 +78,7 @@ export class HarnessManager extends EventEmitter {
     return {
       state: this.state, baseUrl: this.baseUrl(), error: this.error,
       managed: true, pid: this.current?.child.pid ?? null,
+      modelsRevision: this.current?.endpoint?.client.modelsRevision ?? 0,
     }
   }
 
@@ -101,6 +106,7 @@ export class HarnessManager extends EventEmitter {
   restart(): Promise<void> {
     this.transition = this.transition.then(async () => {
       await this.stopManaged()
+      this.settingsDisabled = false
       this.spawnManaged()
     })
     return this.transition
@@ -151,6 +157,21 @@ export class HarnessManager extends EventEmitter {
         this.log('首次安装固定版本可能需要几分钟，请等待 dsh web 报告地址')
         env.npm_config_prefer_offline ??= 'true'
       }
+      let testingSettings = false
+      const index = webPatchIndex(command, args)
+      if (this.settingsBundle && !this.settingsDisabled && index !== undefined) {
+        try {
+          const patch = installSettingsBundle(this.settingsBundle, env.DSH_HOME, cwd)
+          if (patch) {
+            if (process.platform === 'win32' && /[%!\r\n"]/.test(patch)) throw new Error('插件路径包含命令行特殊字符')
+            args.splice(index, 0, '--patch', patch)
+            testingSettings = true
+            this.log('本次启动加载桌面端设置插件')
+          }
+        } catch (error) {
+          this.log(`桌面端设置插件不可用，保留本地设置抽屉。原因 ${String(error)}`)
+        }
+      }
       const fd = openSync(file, 'wx', 0o600)
       let child: ChildProcess
       try {
@@ -163,7 +184,7 @@ export class HarnessManager extends EventEmitter {
       } finally {
         closeSync(fd)
       }
-      const run: ManagedProcess = { child, file, offset: 0, partial: Buffer.alloc(0) }
+      const run: ManagedProcess = { child, file, offset: 0, partial: Buffer.alloc(0), testingSettings }
       this.current = run
       // stderr 只供诊断。即使包含形似启动行的警告，也不能成为登录目的地。
       if (child.stderr) {
@@ -192,6 +213,10 @@ export class HarnessManager extends EventEmitter {
     this.current = null
     run.endpoint?.client.dispose()
     this.log(reason)
+    if (run.testingSettings) {
+      this.retryWithoutSettings()
+      return
+    }
     if (!this.config.restartOnCrash) {
       this.report('error', reason)
       return
@@ -199,6 +224,13 @@ export class HarnessManager extends EventEmitter {
     const delay = Math.min(1000 * 2 ** Math.min(++this.restartAttempts, 5), 30000)
     this.report('error', `${reason}，${delay / 1000} 秒后重启`)
     this.restartTimer = setTimeout(() => { void this.start(true) }, delay)
+  }
+
+  /** 启动失败时只移除桌面端自己的叠加层。自动重启沿用降级状态，手动重启再尝试。 */
+  private retryWithoutSettings(): void {
+    this.settingsDisabled = true
+    this.log('服务未就绪，将不带桌面端设置插件重试。可从顶栏打开本地设置。')
+    this.spawnManaged()
   }
 
   private async waitReady(run: ManagedProcess, deadline: number): Promise<void> {
@@ -210,6 +242,7 @@ export class HarnessManager extends EventEmitter {
     if (run.endpoint && await run.endpoint.client.probe()) {
       if (this.current !== run) return
       this.restartAttempts = 0
+      run.testingSettings = false
       removeOutput(run.file)
       this.report('running')
       return
@@ -218,7 +251,12 @@ export class HarnessManager extends EventEmitter {
     if (Date.now() >= deadline) {
       const error = run.endpoint ? '托管服务登录检查超时，请查看日志' : '启动超时，未收到 dsh web 启动地址，请查看日志'
       this.transition = this.transition.then(async () => {
-        if (this.current === run) await this.stopManaged(error)
+        if (this.current !== run) return
+        if (run.testingSettings) {
+          this.log(error)
+          await this.stopManaged()
+          this.retryWithoutSettings()
+        } else await this.stopManaged(error)
       })
       return
     }

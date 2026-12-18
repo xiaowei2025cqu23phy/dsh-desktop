@@ -1,5 +1,5 @@
 /**
- * 主窗口逻辑:状态轮询、模型切换、屏保设置抽屉、Provider 向导、日志。
+ * 主窗口逻辑:状态轮询、模型切换、桌面设置抽屉、日志。
  * 经典脚本(无 import/export),整体包在 IIFE 中避免全局命名冲突。
  */
 
@@ -16,7 +16,6 @@ function select(id: string): HTMLSelectElement { return $id(id) as HTMLSelectEle
 
 const S = window.DSHShared
 const API = window.dshDesktop
-let discoveredGatewayModels: Array<{ id: string; name?: string; contextWindow?: number; maxTokens?: number }> = []
 
 interface HarnessConfigView {
   command: string
@@ -27,12 +26,6 @@ interface HarnessConfigView {
   cwd: string | null
 }
 
-const GATEWAY_PRESETS: Array<{ label: string; baseURL: string; api: string }> = [
-  { label: 'DeepSeek 官方(OpenAI 兼容)', baseURL: 'https://api.deepseek.com/v1', api: 'openai-completions' },
-  { label: 'OpenAI', baseURL: 'https://api.openai.com/v1', api: 'openai-completions' },
-  { label: 'Ollama 本地', baseURL: 'http://127.0.0.1:11434/v1', api: 'openai-completions' },
-  { label: '自定义网关', baseURL: '', api: 'openai-completions' },
-]
 
 const STATE_LABEL: Record<string, string> = {
   idle: '未启动', running: '运行中',
@@ -42,7 +35,8 @@ const STATE_LABEL: Record<string, string> = {
 let viewInstance = ''
 let modelsInstance = ''
 let modelsRetryAt = 0
-let drawerOpen = false
+let drawerReturnFocus: HTMLElement | null = null
+let settingsRequest = 0
 let logsTimer: ReturnType<typeof setInterval> | null = null
 let webviewWallpaperKey: string | null = null
 let webviewReloadTimer: ReturnType<typeof setTimeout> | null = null
@@ -113,7 +107,8 @@ async function syncWebviewWallpaper(maskOverride?: number): Promise<void> {
       `background-position: ${position.x * 100}% ${position.y * 100}% !important; ` +
       `background-repeat: no-repeat !important; } ` +
       `html::before { content: ''; position: fixed; inset: 0; background: rgba(4, 6, 11, ${mask}); z-index: 0; pointer-events: none; } ` +
-      `#root, html, body, [class*="_frame"], [class*="_root"], [class*="_sidebarCol"], [class*="_panel"], [class*="_area"], [class*="_body"] { background-color: transparent !important; }`
+      // 限制在正文内，避免给挂在 body 下的官方设置对话框和浮层强制去底色。
+      `#root, html, body, #root :is([class*="_frame"], [class*="_root"], [class*="_sidebarCol"], [class*="_panel"], [class*="_area"], [class*="_body"]) { background-color: transparent !important; }`
     webviewWallpaperKey = await view.insertCSS(css)
   } catch (error) {
     console.error('[wallpaper] 内嵌页面注入失败:', error)
@@ -168,7 +163,8 @@ async function refreshStatus(): Promise<void> {
   const view = harnessView()
   const active = status
   const modelSelect = select('model-select')
-  const instance = status.state === 'running' ? [status.pid, status.baseUrl].join('|') : ''
+  // 官方设置保存供应商、密钥或默认模型时刷新顶栏，不重载会话页。
+  const instance = status.state === 'running' ? [status.pid, status.baseUrl, status.modelsRevision].join('|') : ''
   if (!instance) {
     modelsInstance = ''
     modelSelect.disabled = true
@@ -229,7 +225,7 @@ async function loadModels(): Promise<void> {
   if (result.groups.length === 0) {
     const option = document.createElement('option')
     option.value = ''
-    option.textContent = '尚未配置任何模型(去 Web UI 的 设置 → Models 添加)'
+    option.textContent = '请到会话页的「设置 → 模型」添加模型'
     modelSelect.appendChild(option)
     modelSelect.disabled = true
     return
@@ -462,12 +458,17 @@ async function loadNotificationConfig(): Promise<void> {
     input('notify-quiet-end').value = String(config.quietEnd)
     input('notify-urgent-bypass').checked = config.urgentBypassQuiet
   } catch {
-    // 加载失败不影响其它面板(openDrawer 用 Promise.all 聚合,单面板失败不应拖垮整体)。
+    S.toast('读取通知设置失败，请重新打开设置。', 'error')
   }
 }
 
 async function saveNotificationConfig(patch: object): Promise<void> {
-  await API.notifications.setConfig(patch)
+  try {
+    await API.notifications.setConfig(patch)
+  } catch {
+    S.toast('通知设置未保存，请检查数据目录是否可写。', 'error')
+    await loadNotificationConfig()
+  }
 }
 
 async function loadTaskHistory(): Promise<void> {
@@ -785,37 +786,107 @@ async function loadWorkbench(): Promise<void> {
   }
 }
 
-function applyDrawerGroup(group: string): void {
-  const panels = Array.from(document.querySelectorAll<HTMLElement>('#drawer > .panel'))
-  // 用 data-drawer-group 分组,不再匹配 <h3> 界面文案(否则改个标题面板就找不到了)。
-  panels.forEach((panel) => {
-    panel.classList.toggle('drawer-panel-hidden', panel.dataset.drawerGroup !== group)
+// 顶栏与首启引导复用官方对话框。Web UI 未加载或没有插件时仍能管理本地服务。
+function showSettings(target: 'desktop' | 'models'): void {
+  const view = harnessView()
+  const fallback = (): void => {
+    if (target === 'desktop') openDrawer()
+    else if (viewInstance) {
+      switchView('session')
+      S.toast('请在会话页打开「设置 → 模型」配置供应商和 API Key')
+    } else {
+      openDrawer('harness')
+      S.toast('请先启动 Harness 服务，再到会话页的「设置 → 模型」配置模型')
+    }
+  }
+  if (!viewInstance) return fallback()
+  const request = ++settingsRequest
+  const instance = viewInstance
+  const finish = (handled: boolean): void => {
+    clearTimeout(timer)
+    view.removeEventListener('ipc-message', onReply)
+    if (request !== settingsRequest || drawerReturnFocus) return
+    settingsRequest++
+    if (!handled || viewInstance !== instance) return fallback()
+    switchView('session')
+    view.focus()
+  }
+  const onReply = (event: Event): void => {
+    const { channel, args } = event as Event & { channel: string; args: unknown[] }
+    if (channel === 'desktop-settings:navigated' && args[0] === request) finish(args[1] === true)
+  }
+  // 未注册插件的 preload 会直接返回 false。仅在 guest 卡住或重载时等待超时。
+  const timer = setTimeout(() => finish(false), 2500)
+  view.addEventListener('ipc-message', onReply)
+  try {
+    void view.send('desktop-settings:navigate', target, request).catch(() => finish(false))
+  } catch { finish(false) }
+}
+
+function applyDrawerGroup(group: string, only?: string): void {
+  if (logsTimer !== null) clearInterval(logsTimer)
+  logsTimer = null
+  const loaders: Record<string, Array<() => Promise<void>>> = {
+    notifications: [loadNotificationConfig], usage: [loadUsageConfig],
+    harness: [loadHarnessConfig], updates: [loadUpdateInfo], logs: [refreshLogs],
+    remote: [loadRemoteConfig], qq: [loadQQConfig], telegram: [loadTelegramConfig],
+    webhook: [refreshWebhookEndpoint], wallpaper: [loadAppearance, loadWallpaperPacks],
+    screensaver: [loadScreensaverConfig, loadRegistered],
+  }
+  // 深链只显示并加载目标面板，打开壁纸等设置时不读取其它面板的凭据。
+  document.querySelectorAll<HTMLElement>('#drawer > .panel').forEach((panel) => {
+    const key = panel.dataset.desktopPanel ?? ''
+    const visible = only ? only === key : panel.dataset.drawerGroup === group
+    panel.classList.toggle('drawer-panel-hidden', !visible)
+    if (!visible) return
+    for (const load of loaders[key] ?? []) void load()
+    if (key === 'logs') logsTimer = setInterval(() => void refreshLogs(), 3000)
   })
-  document.querySelectorAll<HTMLButtonElement>('.drawer-tab').forEach((button) => button.classList.toggle('active', button.dataset.drawerGroup === group))
+  $id('drawer-nav').classList.toggle('hidden', Boolean(only))
+  document.querySelectorAll<HTMLButtonElement>('.drawer-tab').forEach((button) => {
+    button.classList.toggle('active', button.dataset.drawerGroup === group)
+  })
+  $id('drawer').scrollTop = 0
 }
 
 function bindDrawerNavigation(): void {
   document.querySelectorAll<HTMLButtonElement>('.drawer-tab').forEach((button) => {
     button.addEventListener('click', () => applyDrawerGroup(button.dataset.drawerGroup ?? 'general'))
   })
-  applyDrawerGroup('general')
+  API.onDesktopPanel(panel => openDrawer(panel, true))
+  $id('drawer-mask').addEventListener('click', closeDrawer)
 }
 
-async function openDrawer(): Promise<void> {
-  drawerOpen = true
+function openDrawer(panel?: string, fromSettings = false): void {
+  if (drawerReturnFocus) return
+  const current = panel
+    ? Array.from(document.querySelectorAll<HTMLElement>('#drawer > .panel')).find(el => el.dataset.desktopPanel === panel)
+    : document.querySelector<HTMLElement>('.drawer-tab.active')
+  if (!current?.dataset.drawerGroup) return
+  drawerReturnFocus = fromSettings ? harnessView() : $id('btn-drawer')
+  $id('topbar').inert = true
+  $id('content').inert = true
+  $id('drawer-mask').classList.remove('hidden')
   $id('drawer').classList.remove('hidden')
-  await Promise.all([loadHarnessConfig(), loadScreensaverConfig(), loadRegistered(), loadAppearance(),
-    loadWallpaperPacks(), loadCustomProviders(), loadRemoteConfig(), loadQQConfig(), loadTelegramConfig(), loadUsageConfig(), loadNotificationConfig(), refreshWebhookEndpoint(),
-    loadUpdateInfo(), refreshLogs()])
-  if (logsTimer === null) {
-    logsTimer = setInterval(() => { if (drawerOpen) void refreshLogs() }, 3000)
-  }
+  applyDrawerGroup(current.dataset.drawerGroup, panel)
+  const close = $id('btn-drawer-close')
+  close.textContent = fromSettings ? '← 返回' : '✕'
+  close.setAttribute('aria-label', fromSettings ? '返回桌面端设置' : '关闭桌面端设置')
+  close.focus()
 }
 
 function closeDrawer(): void {
-  drawerOpen = false
+  if (logsTimer !== null) clearInterval(logsTimer)
+  logsTimer = null
   clearTgBindTimer()
   $id('drawer').classList.add('hidden')
+  $id('drawer-mask').classList.add('hidden')
+  $id('topbar').inert = false
+  $id('content').inert = false
+  drawerReturnFocus?.focus()
+  drawerReturnFocus = null
+  // 失焦窗口或键盘导航可能不触发 guest 的 focus。只通知刷新，状态仍由受限桥读取。
+  if (viewInstance) void harnessView().send('desktop-settings:refresh').catch(() => {})
 }
 
 async function loadHarnessConfig(): Promise<void> {
@@ -874,8 +945,9 @@ async function loadScreensaverConfig(): Promise<void> {
 async function saveScreensaverConfig(patch: object): Promise<void> {
   try {
     await API.screensaver.setConfig(patch)
-  } catch (error) {
-    S.toast(`保存屏保配置失败:${String(error)}`, 'error')
+  } catch {
+    S.toast('屏保设置未保存，请检查数据目录是否可写。', 'error')
+    await loadScreensaverConfig()
   }
 }
 
@@ -895,123 +967,6 @@ async function refreshLogs(): Promise<void> {
     $id('log-view').scrollTop = $id('log-view').scrollHeight
   } catch {
     // 忽略
-  }
-}
-
-// ---- Provider 向导 ----
-
-function fillGatewayPreset(): void {
-  const preset = GATEWAY_PRESETS[Number(select('gw-preset').value) || 0]
-  input('gw-url').value = preset.baseURL
-  input('gw-api').value = preset.api
-}
-
-async function discoverGatewayModels(): Promise<void> {
-  const baseURL = input('gw-url').value.trim()
-  const api = input('gw-api').value.trim()
-  const apiKey = input('gw-key').value
-  if (baseURL === '') {
-    S.toast('请先填写 Base URL', 'error')
-    return
-  }
-  S.toast('正在从网关拉取模型…')
-  try {
-    const models = await API.models.discover(baseURL, api, apiKey)
-    discoveredGatewayModels = models
-    if (models.length === 0) {
-      S.toast('网关没有返回模型,请手动填写', 'error')
-      return
-    }
-    input('gw-models').value = models.map((model) => model.id).join(', ')
-    S.toast(`拉取到 ${models.length} 个模型`, 'ok')
-  } catch (error) {
-    S.toast(`拉取失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-  }
-}
-
-async function saveGatewayProvider(): Promise<void> {
-  const spec = {
-    id: input('gw-id').value.trim(),
-    displayName: input('gw-name').value.trim(),
-    baseURL: input('gw-url').value.trim(),
-    api: input('gw-api').value.trim(),
-    apiKey: input('gw-key').value,
-    models: input('gw-models').value,
-    modelDetails: discoveredGatewayModels.filter((model) => input('gw-models').value.split(',').map((id) => id.trim()).includes(model.id)),
-  }
-  try {
-    await API.models.addProvider(spec)
-    discoveredGatewayModels = []
-    S.toast('Provider 已保存并热生效', 'ok')
-    input('gw-key').value = ''
-    void loadModels()
-    void loadCustomProviders()
-  } catch (error) {
-    S.toast(`保存失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-  }
-}
-
-/**
- * 自定义 Provider 的判别:添加时的 id 规则是 `^[a-z0-9][a-z0-9-]*$`(**不含点**),
- * 而内置目录 Provider 的 id 形如 `deepseek-official` / `openai`——带点的必然是自定义。
- *
- * 之所以要在 UI 侧判别:`models.removeProvider` 直接对 `settings.mutate` 下发 unset,
- * 不做任何校验,把内置 id 传进去同样会执行。所以删除入口只对确定是自定义的显示。
- */
-function isCustomProviderId(id: string): boolean {
-  return /^[a-z0-9][a-z0-9-]*$/.test(id) && !id.includes('.')
-}
-
-/** 列出本机添加的自定义 Provider(可删除);内置目录 Provider 不在此列出。 */
-async function loadCustomProviders(): Promise<void> {
-  const host = $id('gw-custom-list')
-  let providers: ModelsListResult['providers'] = []
-  try {
-    providers = (await API.models.list()).providers
-  } catch (error) {
-    host.innerHTML = ''
-    const hint = document.createElement('span')
-    hint.className = 'hint'
-    hint.textContent = `读取失败:${error instanceof Error ? error.message : String(error)}`
-    host.appendChild(hint)
-    return
-  }
-  const custom = providers.filter((provider) => isCustomProviderId(provider.provider))
-  host.innerHTML = ''
-  if (custom.length === 0) {
-    const hint = document.createElement('span')
-    hint.className = 'hint'
-    hint.textContent = '(尚未添加自定义网关)'
-    host.appendChild(hint)
-    return
-  }
-  for (const provider of custom) {
-    const chip = document.createElement('span')
-    chip.className = 'field-row'
-    const label = document.createElement('span')
-    label.className = 'hint'
-    label.textContent = provider.displayName !== undefined && provider.displayName !== ''
-      ? `${provider.displayName}(${provider.provider})`
-      : provider.provider
-    const del = document.createElement('button')
-    del.className = 'btn btn-sm btn-danger'
-    del.textContent = '删除'
-    del.addEventListener('click', () => {
-      // 不可逆且有凭据副作用:明确确认后再删。
-      if (!window.confirm(`删除 Provider「${provider.provider}」?\n\n它会从设置中移除;已写入的 API Key 凭据需在 Web UI 的 设置 → Models 里清理。`)) return
-      del.disabled = true
-      void API.models.removeProvider(provider.provider).then(() => {
-        S.toast(`已删除 Provider「${provider.provider}」`, 'ok')
-        void loadModels()
-        return loadCustomProviders()
-      }).catch((error: unknown) => {
-        del.disabled = false
-        S.toast(`删除失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-      })
-    })
-    chip.appendChild(label)
-    chip.appendChild(del)
-    host.appendChild(chip)
   }
 }
 
@@ -1971,7 +1926,7 @@ async function loadUpdateInfo(): Promise<void> {
     const updaterConfig = await API.updater.getConfig()
     input('upd-autocheck').checked = updaterConfig.autoCheck === true
   } catch {
-    // 忽略
+    S.toast('读取更新设置失败，请重新打开设置。', 'error')
   }
 }
 
@@ -2014,7 +1969,10 @@ function bindTopBar(): void {
       S.toast(`启动失败:${error instanceof Error ? error.message : String(error)}`, 'error')
     })
   })
-  $id('btn-drawer').addEventListener('click', () => void openDrawer())
+  $id('btn-drawer').addEventListener('click', event => {
+    if (event.shiftKey) openDrawer()
+    else showSettings('desktop')
+  })
   $id('btn-drawer-close').addEventListener('click', closeDrawer)
   bindDrawerNavigation()
   $id('nav-workbench').addEventListener('click', () => switchView('workbench'))
@@ -2049,14 +2007,8 @@ function bindHarness(): void {
   $id('btn-restart').addEventListener('click', () => {
     void API.harness.restart().then(() => S.toast('已请求重启', 'ok'))
   })
-  $id('btn-open-settings').addEventListener('click', () => {
-    void API.app.openSettingsFolder().then(() => S.toast('已打开 Harness 配置文件', 'ok')).catch((error: unknown) => {
-      S.toast(`打开失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-    })
-  })
   $id('btn-open-webui').addEventListener('click', () => void API.harness.openWebUi())
-  // 数据目录与日志导出不依赖 harness。「打开配置文件」走 harness RPC，harness 挂掉时
-  // 必然失败,而那正是最需要看日志的时刻,所以这两个入口独立存在。
+  // 即使 Harness 启动失败，仍可在本地打开数据目录和导出日志。
   $id('btn-open-data').addEventListener('click', () => {
     void API.app.openDataFolder().then((result) => {
       if (result.opened) S.toast(`已打开 ${result.path}`, 'ok')
@@ -2299,6 +2251,7 @@ function bindWorkbench(): void {
   // Esc 关闭抽屉/弹层。
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return
+    if (!$id('wall-editor').classList.contains('hidden')) { closeWallpaperEditor(); return }
     if (!$id('qq-gate').classList.contains('hidden')) { $id('qq-gate').classList.add('hidden'); return }
     if (!$id('activity-detail').classList.contains('hidden')) { $id('activity-detail').classList.add('hidden'); return }
     if (!$id('drawer').classList.contains('hidden')) closeDrawer()
@@ -2521,8 +2474,14 @@ function bindUpdate(): void {
   })
   $id('btn-open-release').addEventListener('click', () => void API.updater.openRelease())
   input('upd-autocheck').addEventListener('change', async () => {
-    await API.updater.setConfig({ autoCheck: input('upd-autocheck').checked })
-    S.toast(input('upd-autocheck').checked ? '已开启:启动后自动检查更新' : '已关闭自动检查', 'ok')
+    const autoCheck = input('upd-autocheck').checked
+    try {
+      await API.updater.setConfig({ autoCheck })
+      S.toast(autoCheck ? '已开启启动时自动检查更新' : '已关闭自动检查更新', 'ok')
+    } catch {
+      S.toast('更新设置未保存，请检查数据目录是否可写。', 'error')
+      await loadUpdateInfo()
+    }
   })
 }
 
@@ -2577,18 +2536,6 @@ function bindHarnessConfig(): void {
 
   // 命令模板:锁定的官方版本 / 本机仓库,填入命令框。
   initCommandTemplate('cfg-command-preset', 'cfg-command')
-
-  // Provider 向导
-  const presetSelect = select('gw-preset')
-  for (const [index, preset] of GATEWAY_PRESETS.entries()) {
-    const option = document.createElement('option')
-    option.value = String(index)
-    option.textContent = preset.label
-    presetSelect.appendChild(option)
-  }
-  presetSelect.addEventListener('change', fillGatewayPreset)
-  $id('btn-gw-discover').addEventListener('click', () => void discoverGatewayModels())
-  $id('btn-gw-save').addEventListener('click', () => void saveGatewayProvider())
 }
 
 function bind(): void {
@@ -2695,7 +2642,7 @@ async function refreshOnboarding(): Promise<void> {
       statusEl.classList.remove('ob-warn')
       numEl.classList.add('ob-ok')
     } else {
-      statusEl.textContent = '尚未配置模型:点「去配置模型」,或打开 harness Web UI 添加 Provider 与 API Key'
+      statusEl.textContent = '在 Harness 的「设置 → 模型」添加供应商和 API Key'
       statusEl.classList.add('ob-warn')
     }
   } catch { /* 忽略 */ }
@@ -2707,10 +2654,7 @@ function bindOnboarding(): void {
     await API.onboarding.complete()
     $id('onboarding').classList.add('hidden')
   })
-  $id('btn-ob-goto-model').addEventListener('click', () => {
-    void openDrawer()
-    applyDrawerGroup('maintenance')
-  })
+  $id('btn-ob-goto-model').addEventListener('click', () => showSettings('models'))
 }
 
 function init(): void {

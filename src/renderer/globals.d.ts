@@ -8,6 +8,7 @@ interface HarnessStatus {
   error: string | null
   managed: boolean
   pid: number | null
+  modelsRevision: number
 }
 
 interface ModelOptionView {
@@ -17,9 +18,8 @@ interface ModelOptionView {
 }
 
 interface ModelsListResult {
-  providers: Array<{ provider: string; displayName?: string; active?: boolean }>
   groups: ModelOptionView[]
-  failures: Array<{ provider: string; message: string }>
+  failures: Array<{ id: string; name: string; message: string }>
   selected: { provider: string; model: string; reasoningEffort?: string } | null
 }
 
@@ -165,6 +165,7 @@ interface UsageReportView {
 }
 
 interface DesktopApi {
+  onDesktopPanel(open: (panel: string) => void): void
   bot: {
     getConfig(): Promise<BotPromptConfigView>
     setConfig(patch: { taskPrompt?: string; chatPrompt?: string }): Promise<BotPromptConfigView>
@@ -247,9 +248,6 @@ interface DesktopApi {
   models: {
     list(): Promise<ModelsListResult>
     setDefault(provider: string, model: string): Promise<void>
-    addProvider(spec: unknown): Promise<void>
-    removeProvider(id: string): Promise<void>
-    discover(baseURL: string, api: string, apiKey: string): Promise<Array<{ id: string; name?: string }>>
   }
   screensaver: {
     getConfig(): Promise<ScreensaverConfigView>
@@ -319,7 +317,6 @@ interface DesktopApi {
   app: {
     info(): Promise<{ version: string; commit: string; builtAt: number }>
     recoveryNotice(): Promise<string | null>
-    openSettingsFolder(): Promise<{ opened: true }>
     openDataFolder(): Promise<{ opened: boolean; path: string; error: string }>
     exportLogs(): Promise<{ ok: boolean; target: string; copied: string[]; error?: string } | null>
   }
@@ -348,6 +345,7 @@ interface SharedHelpers {
 /** Electron <webview> 元素的极简结构类型(渲染进程不引入 Electron 类型)。 */
 interface WebviewElement extends HTMLElement {
   src: string
+  send(channel: string, ...args: unknown[]): Promise<void>
   loadURL(url: string): Promise<void>
   getURL(): string
   insertCSS(css: string): Promise<string>

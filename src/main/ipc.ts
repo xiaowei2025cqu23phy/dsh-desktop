@@ -39,7 +39,7 @@ export function registerIpc(deps: IpcDeps): void {
   }
   // ---- harness ----
   ipcMain.handle('harness:getStatus', () => deps.harness.status())
-    ipcMain.handle('harness:webUiUrl', () => deps.harness.webUiUrl())
+  ipcMain.handle('harness:webUiUrl', () => deps.harness.webUiUrl())
   ipcMain.handle('harness:getConfig', () => deps.config.get().harness)
   ipcMain.handle('harness:setConfig', (_event, patch: object) => {
     const next = deps.config.update('harness', patch)
@@ -54,18 +54,15 @@ export function registerIpc(deps: IpcDeps): void {
     if (url) void shell.openExternal(url)
   })
 
-    // ---- models ----
+  // ---- models ----
   const readModels = async () => {
-    const [providers, models] = await Promise.all([
-      deps.models.providers(),
-      deps.models.models(),
-    ])
-    return { providers, groups: models.groups, failures: models.failures, selected: models.default ?? null }
+    const models = await deps.models.models()
+    return { groups: models.groups, failures: models.failures, selected: models.default ?? null }
   }
   // 首启引导与顶栏会同时读取目录。共享在途请求，重启时不能复用上一进程的结果。
   const loading = new WeakMap<ReturnType<HarnessManager['client']>, ReturnType<typeof readModels>>()
   ipcMain.handle('models:list', async () => {
-    const empty = { providers: [], groups: [], failures: [], selected: null }
+    const empty = { groups: [], failures: [], selected: null }
     if (!harnessReady()) return empty
     const client = deps.harness.client()
     let request = loading.get(client)
@@ -82,11 +79,6 @@ export function registerIpc(deps: IpcDeps): void {
   })
   ipcMain.handle('models:setDefault', (_event, provider: string, model: string) =>
     deps.models.setDefault(provider, model))
-  ipcMain.handle('models:addProvider', (_event, spec: unknown) =>
-    deps.models.addCustomProvider(spec as Parameters<ModelManager['addCustomProvider']>[0]))
-  ipcMain.handle('models:removeProvider', (_event, id: string) => deps.models.removeProvider(id))
-  ipcMain.handle('models:discover', (_event, baseURL: string, api: string, apiKey: string) =>
-    deps.models.discoverModels(baseURL, api, apiKey))
 
   // ---- 远程网关 ----
   if (deps.gateway !== undefined) {
@@ -451,14 +443,7 @@ export function registerIpc(deps: IpcDeps): void {
       return { version: '', commit: '', builtAt: 0 }
     }
   })
-  // 由当前 profile 对应的设置提供方打开文档。
-  ipcMain.handle('app:openSettingsFolder', async () => {
-    const result = await deps.harness.client().rpc<{ opened: true }>('settings.openSettingsDocument')
-    return result
-  })
-  // 应用自己的数据目录(config.json / local.db / desktop.log / 壁纸 / 证书)。
-  // 单独一个入口的意义:harness 挂掉时上面那个必然失败,而"harness 挂了"恰恰是最需要
-  // 看日志的时刻。这条不依赖 harness。
+  // 应用自己的数据目录，Harness 无法启动时仍能查看日志。
   ipcMain.handle('app:openDataFolder', async () => {
     const dir = app.getPath('userData')
     const error = await shell.openPath(dir)

@@ -1,11 +1,14 @@
 /**
  * Preload:通过 contextBridge 暴露类型安全的桌面端 API。
- * 同时服务于主窗口(index.html)与屏保窗口(screensaver.html)。
+ * 仅供本地主窗口使用。屏保和内嵌网页各有独立的最小 preload。
  */
 
 import { contextBridge, ipcRenderer } from 'electron'
 
 const api = {
+  onDesktopPanel: (open: (panel: string) => void) => {
+    ipcRenderer.on('desktop-settings:panel', (_event, panel: string) => open(panel))
+  },
   harness: {
     getStatus: () => ipcRenderer.invoke('harness:getStatus'),
     webUiUrl: () => ipcRenderer.invoke('harness:webUiUrl'),
@@ -19,10 +22,6 @@ const api = {
   models: {
     list: () => ipcRenderer.invoke('models:list'),
     setDefault: (provider: string, model: string) => ipcRenderer.invoke('models:setDefault', provider, model),
-    addProvider: (spec: unknown) => ipcRenderer.invoke('models:addProvider', spec),
-    removeProvider: (id: string) => ipcRenderer.invoke('models:removeProvider', id),
-    discover: (baseURL: string, api: string, apiKey: string) =>
-      ipcRenderer.invoke('models:discover', baseURL, api, apiKey),
   },
   screensaver: {
     getConfig: () => ipcRenderer.invoke('screensaver:getConfig'),
@@ -157,7 +156,6 @@ const api = {
   app: {
     info: () => ipcRenderer.invoke('app:info'),
     recoveryNotice: () => ipcRenderer.invoke('app:recoveryNotice'),
-    openSettingsFolder: () => ipcRenderer.invoke('app:openSettingsFolder'),
     // 应用自己的数据目录与日志导出:不依赖 harness,harness 挂掉时仍可用。
     openDataFolder: () => ipcRenderer.invoke('app:openDataFolder'),
     exportLogs: () => ipcRenderer.invoke('app:exportLogs'),

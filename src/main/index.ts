@@ -203,8 +203,9 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     const config = new ConfigStore()
-    // rc.4 自行迁移旧设置。桌面端只通过 settings 和 credentials RPC 修改配置。
-    harness = new HarnessManager(config.get().harness)
+    const screensaverOnly = isScreensaverLaunch()
+    const settingsBundle = join(__dirname, '..', '..', 'plugins', 'dsh-desktop-settings')
+    harness = new HarnessManager(config.get().harness, screensaverOnly ? undefined : settingsBundle)
     const models = new ModelManager(() => harness.client())
     screensaver = new ScreensaverController(config)
     const appearance = new AppearanceManager(config)
@@ -265,7 +266,6 @@ if (!gotLock) {
     registerIpc({ config, harness, models, screensaver, appearance, gateway, qqBot, telegramBot, updater, commands,
       diagnostics: () => collectDiagnostics({ config, harness, gateway, qqBot, telegramBot }) })
 
-    const screensaverOnly = isScreensaverLaunch()
     let quitCleanupDone = false
     app.on('before-quit', (event) => {
       if (quitCleanupDone) return
@@ -308,8 +308,12 @@ if (!gotLock) {
     gateway.start()
     void qqBot.start()
     void telegramBot.start()
-    mainWindow = createMainWindow(join(__dirname, '..', 'preload.js'), config)
-    mainWindow.on('closed', () => { mainWindow = null })
+    const openMainWindow = (): BrowserWindow => {
+      const win = createMainWindow({ config, harness, screensaver })
+      win.on('closed', () => { if (mainWindow === win) mainWindow = null })
+      return win
+    }
+    mainWindow = openMainWindow()
 
     screensaver.start()
     tray = new AppTray({
@@ -325,13 +329,7 @@ if (!gotLock) {
         },
       },
       showMainWindow: () => {
-        if (mainWindow === null) {
-          mainWindow = createMainWindow(join(__dirname, '..', 'preload.js'), config)
-          mainWindow.on('closed', () => { mainWindow = null })
-        } else if (mainWindow.isDestroyed()) {
-          mainWindow = createMainWindow(join(__dirname, '..', 'preload.js'), config)
-          mainWindow.on('closed', () => { mainWindow = null })
-        }
+        if (mainWindow === null || mainWindow.isDestroyed()) mainWindow = openMainWindow()
         if (mainWindow.isMinimized()) mainWindow.restore()
         mainWindow.show()
         mainWindow.focus()

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="dsh-desktop-screen" x1="6" y1="7" x2="28" y2="27" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#61C4ED"/>
+      <stop offset="1" stop-color="#6565D8"/>
+    </linearGradient>
+  </defs>
+  <g stroke="url(#dsh-desktop-screen)" stroke-width="2.4" stroke-linecap="round">
+    <rect x="6" y="8" width="24" height="16" rx="3.2"/>
+    <path d="M18 24v4m-5 0h10M11 14h8m4 0h2M11 18h2m4 0h8"/>
+  </g>
+</svg>

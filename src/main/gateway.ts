@@ -1185,9 +1185,9 @@ export class RemoteGateway {
     return { path, summary: summary.slice(0, 16000), diff: text.slice(0, 64 * 1024), truncated: text.length > 64 * 1024 }
   }
 
-  /** 工作区健康报告(桌面端与 PWA 共用)。 */
-  async healthReport(): Promise<Array<{ workspaceId: string | null; title: string; path: string; exists: boolean; readable: boolean; writable: boolean; freeBytes: number | null; sessions: number | null }>> {
-    const workspaces = await this.harness.client().rpc<{ items: Array<{ workspaceId?: string; title?: string; path?: string; sessionIds?: string[] }> }>('workspace.list', {}, 20000)
+  /** 桌面端首次从设置切到工作区时，Web 插件可能还在加载，沿用目录读取的超时。 */
+  async healthReport(timeoutMs?: number): Promise<Array<{ workspaceId: string | null; title: string; path: string; exists: boolean; readable: boolean; writable: boolean; freeBytes: number | null; sessions: number | null }>> {
+    const workspaces = await this.harness.client().rpc<{ items: Array<{ workspaceId?: string; title?: string; path?: string; sessionIds?: string[] }> }>('workspace.list', {}, timeoutMs)
     return (workspaces.items ?? []).map((workspace) => {
       const path = workspace.path ?? ''
       let exists = false
@@ -1237,7 +1237,7 @@ export class RemoteGateway {
 
   private async serveWorkspaceHealth(res: ServerResponse): Promise<void> {
     try {
-      this.json(res, 200, { ok: true, items: await this.healthReport() })
+      this.json(res, 200, { ok: true, items: await this.healthReport(20000) })
     } catch (error) {
       this.json(res, 502, { error: error instanceof Error ? error.message : String(error) })
     }

@@ -65,10 +65,10 @@ The installer ships without the agent runtime and without any config/keys (by de
 
 1. **Install Node.js (LTS)** — download the Windows Installer (.msi, matching the version range above) from https://nodejs.org/zh-cn/download and click through; or run `winget install OpenJS.NodeJS.LTS` in PowerShell. Verify with `node -v` in a new terminal. (Slow network? `npm config set registry https://registry.npmmirror.com`.)
 2. **Install this desktop app** — download the installer above (or the portable zip) and run it.
-3. **Add a model API key** — open the app → open the built-in Web UI (Settings → Service → Open Web UI) → Settings → Models, and enter a model API key (e.g. DeepSeek official). Keys stay on your machine.
+3. Open **Settings → Models** in the session view to configure a provider and its API key. The first-run checklist links to the same page.
 
 > No manual dsh install needed: on first launch the desktop fetches the agent runtime via `npx`.
-> Want the QQ bot too? Register a bot on the QQ Open Platform and paste AppID/Secret into Settings → QQ Bot (see [QQ-BOT.md](docs/QQ-BOT.md)).
+> Want the QQ bot too? Register a bot on the QQ Open Platform and paste AppID/Secret into Settings → Desktop → QQ bot (see [QQ-BOT.md](docs/QQ-BOT.md)).
 
 > 📖 Step-by-step installation, configuration, phone and QQ-bot usage: [Hands-on Guide (bilingual)](docs/USAGE.md). Hook up DingTalk / Feishu / Home Assistant / iOS Shortcuts and more: [Integration Guide](docs/INTEGRATIONS.md). 🤖 Full QQ-bot guide (deploy/permissions/commands/FAQ): [QQ-BOT.md](docs/QQ-BOT.md). 📱 Phone PWA features: [PWA.md](docs/PWA.md).
 
@@ -85,7 +85,7 @@ The installer ships without the agent runtime and without any config/keys (by de
 - **QQ / Telegram bot channels**: run tasks from private chat (in groups the bot chats only — every command and query is ignored); **proactive push** enabled (QQ 48h interaction window) — task done, failed, or needs approval, the bot comes to you; low-risk approvals carry inline **Allow/Deny buttons** (high-risk write/delete/exec operations are routed to the desktop for confirmation); access control is **disabling "allow being added as a friend" on the platform** (confirmed once on first enable) plus an optional **openid allowlist** (empty = unrestricted).
 - **QQ bot experience (0.6.0+)**: workspace-less tasks merge into one per-user default task session (no more session spam; the same session is reused across restarts); pick a workspace with `任务 @workspace` or send tasks while inside a workspace chat; `进展` shows the phase (thinking/tool/output/done + product hint); tasks are silent by default, `播报` opts into live digests; robot chats (DM & groups) live in a visible "机器人对话" workspace; **groups are chat-only — commands and queries are ignored** (so strangers cannot read your data or drive your PC) with a safety reminder; archived sessions can be brought back anytime with `恢复 <sessionId>`; full command set & deployment/permission guide: [QQ-BOT.md](docs/QQ-BOT.md).
 - **Default chat mode**: with one toggle, plain messages enter pure chat directly (no workspace bound) — no command prefix needed.
-- **Model selection**: quick default-model switching (DeepSeek official, OpenAI, Anthropic, 37+ catalog providers), plus custom OpenAI-compatible gateways (corporate gateways, Ollama local, etc.); API keys are written securely via `credentials.set`.
+- **Unified settings** bring wallpaper, screensaver, notifications, budgets, mobile access and bots into **Settings → Desktop**. Manage providers and keys in **Settings → Models** and switch the default model from the top bar.
 - **Per-surface wallpapers + beads pixel filter**: separate wallpapers for main window / phone / screensaver, crop editor, position offset, mask; import your own images and pixelate them locally (no copyright issues); five built-in packs (Deep Space / Beads / Starfield / Geometric / Cyber) applied to all three surfaces in one click.
 - **Harness hosting** runs `@deepseek-ai/dsh@0.3.0-rc.4` on a port assigned by the OS and can restart the process after a crash.
 - **AI activity center & local memory**: one place to see remote task status, source and workspace; per-workspace local project memory (summary / conventions / commands / notes) with drafts generated from README and package.json; injection is off by default and only joins a task's context for matching directories once you explicitly enable it.
@@ -130,12 +130,17 @@ The desktop starts `npx --yes @deepseek-ai/dsh@0.3.0-rc.4 web --port 0 --no-open
 The "default model" dropdown in the top bar lists every configured provider and model:
 
 - The top bar saves the default for new sessions through `settings/replace`. `session/selectModel` changes a single session.
-- **Settings → Add custom provider** registers an OpenAI-compatible gateway (presets: DeepSeek official / OpenAI / Ollama local / custom), with "fetch models from gateway" discovery. API keys are written via `credentials.set`, never stored in plaintext config.
-- Fuller model management (keys, catalog providers, reasoning parameters) lives in the embedded Web UI under **Settings → Models**.
+- Manage providers, OpenAI-compatible gateways, keys and reasoning parameters in the embedded Web UI under **Settings → Models**. Existing settings remain in place.
+
+### Desktop settings
+
+Click **Settings** in the top bar to go straight to **Desktop** in the Harness settings dialog. Toggle the idle screensaver, desktop notifications and startup update checks inline. Click a row to open its native panel, then use **Back** or Esc to return.
+
+The app loads the bundled plugin at startup. If the service is unavailable, the top bar opens the local drawer. Shift-click **Settings** to open it directly at any time. See the [installation and recovery notes](docs/DESKTOP-SETTINGS.md).
 
 ### Screensaver
 
-**Settings → Appearance & extensions → Screensaver**:
+Manage idle detection and system integration in **Settings → Desktop → Screensaver**.
 
 | Setting | Description |
 |---|---|
@@ -156,7 +161,7 @@ The desktop manages only the instances it starts. It ignores the legacy `mode`, 
 
 ### Appearance · wallpapers
 
-**Settings → Appearance** customizes:
+Choose backgrounds separately in **Settings → Desktop → Appearance and wallpaper**.
 
 - **Main-window wallpaper**: the top bar and settings drawer show a frosted-glass pass-through (the embedded Web UI's area is unaffected).
 - **Screensaver wallpaper**: fullscreen background with an adjustable mask (0.1–0.9) for legibility.
@@ -164,7 +169,7 @@ The desktop manages only the instances it starts. It ignores the legacy `mode`, 
 
 ### Phone remote control (PWA)
 
-Enabling **Settings → Remote Access** starts a LAN gateway (default port 3082, configurable, Bearer token auth):
+Enable **Settings → Desktop → Mobile access (PWA)** to start a LAN gateway. It uses Bearer token authentication and defaults to port 3082.
 
 1. Connect the phone to the same Wi-Fi and scan the **QR code** in the settings panel (or open `http://<PC-IP>:3082`).
 2. The phone's first connection just works (a valid token is the access decision); the device is registered automatically in the desktop's **Connected devices** list so you can pause or blacklist it later.
@@ -173,7 +178,7 @@ Enabling **Settings → Remote Access** starts a LAN gateway (default port 3082,
 **Installing it as an app (PWA)**:
 
 - By default it runs over plain HTTP. A phone browser treats `http://192.168.x.x` as a non-secure context and **will not register a Service Worker** — the PWA still works as an ordinary tab (messaging/tasks/approvals online), it just doesn't cache the app shell.
-- For the full offline shell and "Add to Home Screen": **Settings → Remote Access → Enable HTTPS** (self-signed certificate covering every local LAN IP, cached in userData). The phone warns about the untrusted certificate on first visit — trust it once and the Service Worker registers automatically afterwards. The settings panel shows the **certificate SHA-256 fingerprint and the addresses it covers** so you can verify it before trusting. When the LAN IP changes, the certificate is re-issued automatically and needs to be trusted once more under the new fingerprint.
+- For the full offline shell and "Add to Home Screen": **Settings → Desktop → Mobile access (PWA) → Enable HTTPS** (self-signed certificate covering every local LAN IP, cached in userData). The phone warns about the untrusted certificate on first visit — trust it once and the Service Worker registers automatically afterwards. The settings panel shows the **certificate SHA-256 fingerprint and the addresses it covers** so you can verify it before trusting. When the LAN IP changes, the certificate is re-issued automatically and needs to be trusted once more under the new fingerprint.
 - See [docs/PWA.md](docs/PWA.md).
 
 > Security: remote access auto-disables 2 hours after enabling (expiry policy adjustable in settings); LAN only — **never expose it via tunneling/port-forwarding**. **A valid token is the access decision**: any phone or script holding it can drive this PC like you do, so keep the token secret and regenerate it in settings if it leaks.
@@ -194,7 +199,7 @@ The **🗄 Archived** section restores sessions to their original workspace thro
 
 ## QQ Bot Remote Control (optional)
 
-First, on the [QQ Open Platform](https://q.qq.com) **disable the bot's "allow being added as a friend"** — only you can then add it as a friend or pull it into a group. This is the only access control available to individual (non-enterprise) accounts. Then, in **Settings → QQ Bot**, fill in the AppID/AppSecret (empty = disabled); enabling it for the first time asks you to confirm that platform-side step. An **allowed-user openid allowlist** is optional (empty = unrestricted — openid identification requires an enterprise account, so individual accounts cannot obtain their own openid; send the bot a message and the rejected openid shows up in the status panel). You can also set a **default workspace/directory** (used when a task command does not specify one). Private-chat the bot; sending anything unrecognized replies with the full command set and examples:
+First, on the [QQ Open Platform](https://q.qq.com) **disable the bot's "allow being added as a friend"** — only you can then add it as a friend or pull it into a group. This is the only access control available to individual (non-enterprise) accounts. Then, in **Settings → Desktop → QQ bot**, fill in the AppID/AppSecret (empty = disabled); enabling it for the first time asks you to confirm that platform-side step. An **allowed-user openid allowlist** is optional (empty = unrestricted — openid identification requires an enterprise account, so individual accounts cannot obtain their own openid; send the bot a message and the rejected openid shows up in the status panel). You can also set a **default workspace/directory** (used when a task command does not specify one). Private-chat the bot; sending anything unrecognized replies with the full command set and examples:
 
 | Command | Description | Example |
 |---|---|---|
@@ -219,7 +224,7 @@ First, on the [QQ Open Platform](https://q.qq.com) **disable the bot's "allow be
 
 **Buttons**: after a task starts, inline buttons appear — ⏹ Stop / 📋 Progress / 📖 Open; approvals carry ✅ Allow / ❌ Deny; single-choice questions carry option buttons — tap to act/answer, almost no typing needed.
 
-**Mode prompts**: `任务 xxx` commands run the agent as a **professional assistant**; chat mode speaks like a **friend**. Both prompts are customizable in the desktop app (**Settings → QQ Bot**); leave blank to disable injection. **Role-play**: `角色 <setting>` adds a character to chat mode (e.g. "你是温柔的英语老师"), `角色 无` clears it; a default character can also be preset in the desktop app.
+**Mode prompts**: `任务 xxx` commands run the agent as a **professional assistant**; chat mode speaks like a **friend**. Both prompts are customizable in the desktop app (**Settings → Desktop → QQ bot**); leave blank to disable injection. **Role-play**: `角色 <setting>` adds a character to chat mode (e.g. "你是温柔的英语老师"), `角色 无` clears it; a default character can also be preset in the desktop app.
 
 **Image understanding**: in chat mode, just send an image in a DM and the agent analyzes it — no extra configuration needed.
 
@@ -273,7 +278,9 @@ src/main/          main process
   qq-commands.ts   QQ command parser (pure functions, unit-testable)
   qq-onboard.ts    QQ scan-to-bind flow
   telegram-bot.ts  Telegram adapter
-  models.ts        model catalog, default-model switching, custom provider wizard
+  models.ts        model catalog and default-model switching
+  settings-bundle.ts   web plugin installation and launch arguments
+  settings-bridge.ts   restricted bridge for the embedded web client
   screensaver.ts   screensaver (idle detection, fullscreen window, system registration)
   appearance.ts    per-surface wallpapers and the beads pixel filter
   db.ts            SQLite local storage (activity/audit/task queue, legacy JSON migration)

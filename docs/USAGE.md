@@ -15,10 +15,7 @@ This guide walks you through the desktop client end to end: installation, config
 - **便携版**:下载 `DeepSeek.Harness.Desktop-*.win.zip`,解压后直接运行 `DeepSeek Harness Desktop.exe`。
 - **源码版**:`git clone` 后执行 `npm install && npm start`(需要 **Node.js ≥ 22.13**,建议 24 LTS)。
 - 打包版自带 Electron 运行时,不需要单独装 Node;系统 Node 只在源码构建,以及用 `npx` 托管拉起 harness 时用到。
-- 首次启动会自动探测 `http://127.0.0.1:3080`:
-  - 已有 harness(`dsh web`)→ 直接接入;
-  - 没有 → 自动执行 `npx --yes @deepseek-ai/dsh web --port 3080` 拉起;
-  - 外部实例中途消失 → 桌面端自动接管重新拉起(断线自动接管)。
+- 桌面端自动启动固定版本 `@deepseek-ai/dsh@0.3.0-rc.4`，只连接本次托管进程报告的本机地址和动态端口。桌面端设置插件随应用加载。
 
 **English**
 
@@ -26,10 +23,7 @@ This guide walks you through the desktop client end to end: installation, config
 - **Portable**: download `DeepSeek.Harness.Desktop-*.win.zip`, extract, and run `DeepSeek Harness Desktop.exe`.
 - **From source**: `git clone`, then `npm install && npm start` (requires **Node.js ≥ 22.13**, 24 LTS recommended).
 - Packaged builds bundle the Electron runtime and need no separate Node install; a system Node is used only for source builds and for hosting the harness via `npx`.
-- On first launch it probes `http://127.0.0.1:3080`:
-  - an existing harness (`dsh web`) is adopted;
-  - otherwise it runs `npx --yes @deepseek-ai/dsh web --port 3080` automatically;
-  - if an external instance disappears, the desktop app takes over and respawns it automatically.
+- The app launches `@deepseek-ai/dsh@0.3.0-rc.4` with the bundled desktop settings plugin. It connects only to the loopback address and dynamic port announced by its own process.
 
 ---
 
@@ -37,15 +31,15 @@ This guide walks you through the desktop client end to end: installation, config
 
 **中文**
 
-1. 先准备好模型:运行 `npx @deepseek-ai/dsh web`,打开 Web UI 的「设置 → Models」填入 API Key(如 DeepSeek 官方密钥)。
-2. 打开桌面端,顶栏显示「已连接外部服务 / 运行中」即就绪;若显示「错误」,打开「设置 → Harness 服务」检查端口与启动命令。
-3. 顶栏「默认模型」下拉框选择模型(如 `deepseek-official / deepseek-v4-flash`),选择即热生效并成为新会话默认。
+1. 打开桌面端，等工作台的 Harness 状态变为「运行中」。启动失败时按住 Shift 点击顶栏「设置」，到「服务 → Harness 服务」检查启动命令，或到「维护 → 服务日志」排查。
+2. 点击首启引导的「去配置模型」，也可以在会话页打开「设置 → 模型」。配置供应商和 API Key 后，在顶栏「默认模型」中选择新会话使用的模型。
+3. 点击顶栏「设置」或在会话页进入「设置 → 桌面端」。屏保、桌面通知和启动时检查更新可直接开关。点击一行打开对应面板，点「返回」或按 Esc 回到原页。下文的桌面专属设置均可从这里进入。
 
 **English**
 
-1. Prepare a model first: run `npx @deepseek-ai/dsh web`, open **Settings → Models** in the Web UI and enter an API key (e.g. the official DeepSeek key).
-2. Open the desktop app; the top bar shows "Connected / Running" when ready. If it shows "Error", check **Settings → Harness Service** for port and launch command.
-3. Pick a model in the top-bar **Default Model** dropdown (e.g. `deepseek-official / deepseek-v4-flash`); the selection takes effect immediately and becomes the default for new sessions.
+1. Wait for Harness to start in the workbench. If startup fails, Shift-click **Settings** in the top bar to check the launch command or service logs.
+2. Use the onboarding model button or open **Settings → Models** in the session view. Configure the provider and API key, then select the default model for new sessions in the top bar.
+3. Click **Settings** in the top bar or open **Settings → Desktop** in the session view. Toggle the idle screensaver, desktop notifications or startup update checks directly. Click a row for details and return with **Back** or Esc.
 
 ---
 
@@ -53,15 +47,13 @@ This guide walks you through the desktop client end to end: installation, config
 
 **中文**
 
-- **切换默认模型**:顶栏下拉框,选择后经 `session.selectModel` 持久化,无需重启。
-- **添加自定义 Provider(OpenAI 兼容网关)**:「设置 → 添加自定义 Provider」→ 选预设(DeepSeek 官方 / OpenAI / Ollama 本地 / 自定义)→ 填 Base URL、模型 ID(逗号分隔)、API Key → 可点「从网关拉取模型」自动发现 → 保存后热生效。
-- **完整模型管理**(密钥、目录厂商、推理参数):在内嵌 Web UI 的「设置 → Models」页面。
+- 顶栏下拉框通过 `settings/replace` 保存新会话的默认模型，无需重启。
+- 在内嵌 Web UI 的「设置 → 模型」管理自定义 OpenAI 兼容网关、目录供应商、密钥和推理参数。已有供应商与密钥无需重新添加。
 
 **English**
 
-- **Switching the default model**: top-bar dropdown; persisted via `session.selectModel`, no restart needed.
-- **Adding a custom provider (OpenAI-compatible gateway)**: **Settings → Add Custom Provider** → pick a preset (DeepSeek official / OpenAI / Ollama local / custom) → fill in Base URL, model IDs (comma-separated), API key → optionally click "Fetch models from gateway" → save; takes effect immediately.
-- **Full model management** (keys, catalog providers, reasoning parameters): in the embedded Web UI's **Settings → Models**.
+- The top-bar dropdown saves the default for new sessions via `settings/replace` immediately.
+- Use **Settings → Models** in the embedded Web UI to manage custom OpenAI-compatible gateways, catalog providers, keys and reasoning parameters. Existing providers and keys stay in place.
 
 ---
 
@@ -69,7 +61,7 @@ This guide walks you through the desktop client end to end: installation, config
 
 **中文**
 
-1. 「设置 → AI 屏保」→ 勾选「启用空闲检测」,设置空闲分钟数(默认 5)。
+1. 「设置 → 桌面端 → 屏保」→ 勾选「启用空闲检测」,设置空闲分钟数(默认 5)。
 2. 「自动启动 agent 任务」默认**关闭**——空闲只显示环境画面(时钟/状态),不消耗资源;勾选后填写任务提示词与工作目录,进入屏保时自动创建会话执行。
 3. 「任务超时(分钟)」默认 10:超时未完成自动停止,防止失控循环烧 CPU。
 4. 点击顶栏「▶ AI 屏保」可立即全屏预览;**点击、按键、滚轮、触摸立即退出**(鼠标移动不退出,避免抖动闪退)。
@@ -78,7 +70,7 @@ This guide walks you through the desktop client end to end: installation, config
 
 **English**
 
-1. **Settings → AI Screensaver** → enable "Idle detection" and set the idle minutes (default 5).
+1. **Settings → Desktop → Screensaver** → enable "Idle detection" and set the idle minutes (default 5).
 2. "Auto-start agent task" is **off by default** — idle shows only an ambient screen (clock/status) with zero resource use; when enabled, fill in the task prompt and working directory, and a session is auto-created on entry.
 3. "Task timeout (minutes)" defaults to 10: tasks stop automatically when overdue, preventing runaway loops from burning CPU.
 4. Click the top-bar "▶ AI Screensaver" for an instant fullscreen preview; **click, key, wheel, or touch exits immediately** (mouse movement does not, to avoid jitter flash-exits).
@@ -91,7 +83,7 @@ This guide walks you through the desktop client end to end: installation, config
 
 **中文**
 
-「设置 → 外观」可分别设置:**主窗口壁纸 / 手机端壁纸 / 屏保壁纸**:
+「设置 → 桌面端 → 外观与壁纸」可分别设置**主窗口、手机端和屏保壁纸**。
 
 1. 点击对应「选择图片…」,在裁剪编辑器里拖动选区、调整比例(14:9 等)与布设位置,预览实时更新。
 2. 拖动「遮罩」滑杆(0.1~0.9)控制暗化程度,保证文字可读。
@@ -100,7 +92,7 @@ This guide walks you through the desktop client end to end: installation, config
 
 **English**
 
-**Settings → Appearance** lets you set **main-window / phone / screensaver wallpapers** separately:
+**Settings → Desktop → Appearance and wallpaper** lets you set **main-window / phone / screensaver wallpapers** separately.
 
 1. Click "Choose image…"; in the crop editor drag the selection, adjust the ratio (14:9, etc.) and layout position; the preview updates live.
 2. Drag the **mask** slider (0.1–0.9) to dim the image so text stays readable.
@@ -113,26 +105,26 @@ This guide walks you through the desktop client end to end: installation, config
 
 **中文**
 
-1. 「设置 → 远程访问」→ 勾选「启用」,记下端口(默认 3082)。
+1. 「设置 → 桌面端 → 手机访问 (PWA)」→ 勾选「启用」,记下端口(默认 3082)。
 2. 手机与电脑连**同一 WiFi**;手机浏览器扫设置面板中的**二维码**(或访问 `http://<电脑IP>:3082`)。
 3. PWA 自动填入地址与令牌并连接;浏览器菜单「添加到主屏幕」可当 App 使用。
 4. 功能:
    - **会话**:列表 → 打开 → 历史与实时流式收发消息、停止任务;**顶栏「模型」按钮随时切换当前会话的厂商/模型**;
    - **任务**:填描述 → 选工作区 → 选模型 → 运行并实时查看;**模型下拉默认选中「⭐ 预设模型」**(即桌面端设置的默认模型,如 `google / gemini-3.6-flash`),想换模型直接选其他项;
-   - **用量与费用**:设置面板「用量与费用」显示今日会话/回合/Token/**费用估算**(按模型分组);费用倍率在桌面端「设置 → 用量与费用」配置(1 = 官方价);
+   - **用量与费用**:设置面板「用量与费用」显示今日会话/回合/Token/**费用估算**(按模型分组);费用倍率在桌面端「设置 → 桌面端 → 用量预算」配置(1 = 官方价);
    - **工作区**:列表、新建(在电脑端配置的**预设根目录**下新建文件夹;不能指定任意路径);每个工作区带「📂」按钮**浏览文件夹**,点文件可**预览文本内容**(≤64KB;仅限工作区/预设根内,越权拒绝);
    - **设置**:手机端同样可管理多项设置——**预设工作区根目录**(查看/移除/「浏览文件夹添加」,不必只在电脑上配)、手机壁纸、定时任务、重启 Harness 等。
 5. 安全:令牌认证(**有效令牌即访问权**,首次连接即可用,设备自动登记到桌面端「已连接设备」列表)+ RPC 白名单 + 文件浏览白名单(仅工作区/预设根内,越权 403),仅局域网可达;令牌在设置面板可重新生成(旧令牌立即失效)。**拿到令牌就等于拿到这台电脑的控制权**,所以令牌必须保密。桌面端可随时**暂停全部连接**(立即断开已建立的连接)、单个设备暂停/拉黑(拉黑或暂停后凭有效令牌也被拒)、锁屏/休眠自动暂停;默认 2 小时自动到期关闭。
 
 **English**
 
-1. **Settings → Remote Access** → enable it; note the port (default 3082).
+1. **Settings → Desktop → Mobile access (PWA)** → enable access and note the port (default 3082).
 2. Connect the phone to the **same Wi-Fi**; scan the **QR code** in the settings panel (or open `http://<PC-IP>:3082`).
 3. The PWA auto-fills the address and token; "Add to home screen" makes it feel like an app.
 4. Features:
    - **Sessions**: list → open → history + real-time streaming chat, stop tasks; the **模型 (Model)** button in the top bar switches the current session's provider/model anytime;
    - **Tasks**: describe → choose workspace → choose model → run and watch live; the model dropdown defaults to "⭐ 预设模型" (the default model set on the desktop, e.g. `google / gemini-3.6-flash`); pick another option to override;
-   - **Usage & cost**: the settings sheet shows today's sessions/turns/tokens/**estimated cost** (grouped by model); the cost multiplier is configured on the desktop (**Settings → Usage & Cost**, 1 = official price);
+   - **Usage & cost**: the settings sheet shows today's sessions/turns/tokens/**estimated cost** (grouped by model); the cost multiplier is configured on the desktop (**Settings → Desktop → Usage budgets**, 1 = official price);
    - **Workspaces**: list, create (new folders under the **preset roots** configured on the PC; arbitrary paths are not allowed); each workspace has a "📂" button to **browse its folder** — tap a file to **preview text content** (≤64KB; workspace/preset-roots only, anything else is denied);
    - **Settings**: the phone can manage several settings too — **preset workspace roots** (view / remove / "browse to add", no need to configure only on the PC), phone wallpaper, scheduled tasks, restart Harness, etc.
 5. Security: token auth (**a valid token is the access decision** — the first connection just works and the device is registered in the desktop's "connected devices" list) + RPC allowlist + file-browse allowlist (workspaces/preset roots only, 403 otherwise), LAN only; regenerate the token in the settings panel anytime (the old one stops working immediately). **Holding the token means holding control of this PC**, so keep it secret. The desktop can **pause every connection** at once (dropping established connections immediately), pause/blacklist an individual device (a paused or blacklisted device is rejected even with a valid token), auto-pause on lock/sleep; access expires automatically after 2 hours by default.
@@ -145,7 +137,7 @@ This guide walks you through the desktop client end to end: installation, config
 
 **准备**:在 [QQ 开放平台](https://q.qq.com) 注册机器人,获取 AppID / AppSecret(需实名)。也可以直接点设置面板的「**扫码登录**」:用手机 QQ 扫二维码,绑定成功后 AppID/AppSecret 自动填入。扫码绑定走的是开放平台的**企业主体**能力,个人主体可能提示不支持或拿不到 openid——此时直接复制 AppID/AppSecret 手动填入即可,不影响使用。
 
-**配置**:先在 [QQ 开放平台](https://q.qq.com) 关闭机器人的**「允许被添加为好友」**(只有你本人能把它加为好友 / 拉进群,这是个人主体唯一可用的访问控制),再「设置 → QQ 机器人」→ 勾选「启用」(首次启用会强制确认上一步)→ 填入 AppID / AppSecret → 可填「允许的用户 openid」做第二层收紧(**可选,留空 = 不限制**:QQ 的 openid 识别需企业主体,个人主体拿不到自己的,发一条消息即可在设置页状态里看到被拒的 openid 并填入)→ 可填「默认工作区/目录」(任务未指定时使用)、勾选「**默认对话模式**」(非指令消息直接进入纯对话,无需先发「进入」)→ 状态显示「✓ 已连接 QQ」即就绪。
+**配置**:先在 [QQ 开放平台](https://q.qq.com) 关闭机器人的**「允许被添加为好友」**(只有你本人能把它加为好友 / 拉进群,这是个人主体唯一可用的访问控制),再「设置 → 桌面端 → QQ 机器人」→ 勾选「启用」(首次启用会强制确认上一步)→ 填入 AppID / AppSecret → 可填「允许的用户 openid」做第二层收紧(**可选,留空 = 不限制**:QQ 的 openid 识别需企业主体,个人主体拿不到自己的,发一条消息即可在设置页状态里看到被拒的 openid 并填入)→ 可填「默认工作区/目录」(任务未指定时使用)、勾选「**默认对话模式**」(非指令消息直接进入纯对话,无需先发「进入」)→ 状态显示「✓ 已连接 QQ」即就绪。
 
 **指令**(私聊机器人;发送无法识别的消息会自动回复完整指令集与示例):
 
@@ -177,7 +169,7 @@ This guide walks you through the desktop client end to end: installation, config
 
 **Preparation**: register a bot on the [QQ Open Platform](https://q.qq.com) to get AppID / AppSecret (real-name required).
 
-**Configuration**: **Settings → QQ Bot** → enable → fill AppID / AppSecret → optionally set a **default workspace/directory** (used when a task command specifies none) and enable **default chat mode** (non-command messages enter pure chat directly, no `进入` needed) → status shows "✓ Connected" when ready.
+**Configuration**: **Settings → Desktop → QQ bot** → enable → fill AppID / AppSecret → optionally set a **default workspace/directory** (used when a task command specifies none) and enable **default chat mode** (non-command messages enter pure chat directly, no `进入` needed) → status shows "✓ Connected" when ready.
 
 **Commands** (private-chat the bot; sending anything unrecognized replies with the full command set and examples):
 
@@ -211,8 +203,8 @@ This guide walks you through the desktop client end to end: installation, config
 
 **中文**
 
-- **Q:顶栏显示「端口被占用」?** A:换一个端口(「设置 → Harness 服务」),或关闭占用该端口的程序。
-- **Q:模型下拉框为空?** A:在 Web UI「设置 → Models」配置密钥/模型;桌面端下拉框只列出已配置的模型。
+- **找不到桌面端分区时怎么办？** 按住 Shift 点击顶栏「设置」，在「维护 → 服务日志」查看插件加载情况。修复后可在「服务 → Harness 服务」重启。
+- **模型下拉框为什么为空？** 在官方「设置 → 模型」配置供应商和密钥。顶栏只列出已配置的模型。
 - **Q:屏保不自动触发?** A:确认「启用空闲检测」已勾选、空闲分钟数合理;鼠标/键盘活动会重置空闲计时。
 - **Q:手机连不上?** A:确认手机与电脑同一 WiFi、网关已启用、端口未被防火墙拦截;重新扫码。
 - **Q:QQ 机器人没反应?** A:确认状态为「✓ 已连接」;私聊需先通过平台开通;检查 AppID/AppSecret 是否正确。
@@ -227,8 +219,8 @@ This guide walks you through the desktop client end to end: installation, config
 
 **English**
 
-- **Q: The top bar says "port occupied"?** A: Change the port (**Settings → Harness Service**) or close the program using that port.
-- **Q: The model dropdown is empty?** A: Configure keys/models in the Web UI **Settings → Models**; the dropdown only lists configured models.
+- **Missing the Desktop section?** Shift-click **Settings** on the toolbar. Check the service logs under Maintenance, then restart Harness from the Service tab after fixing the issue.
+- **Empty model menu?** Configure a provider and its key in **Settings → Models**. The toolbar lists configured models.
 - **Q: The screensaver does not trigger?** A: Make sure "Idle detection" is enabled and the idle minutes are reasonable; mouse/keyboard activity resets the idle timer.
 - **Q: The phone cannot connect?** A: Verify the phone and PC are on the same Wi-Fi, the gateway is enabled, and the port is not blocked by a firewall; scan the QR code again.
 - **Q: The QQ bot does not respond?** A: Confirm the status shows "✓ Connected"; private chat must be enabled on the platform; double-check AppID/AppSecret.

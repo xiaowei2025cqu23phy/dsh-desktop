@@ -102,6 +102,8 @@ interface Interaction {
 }
 
 export class RemoteMux {
+  /** 和官方模型页共用失效信号。只记录计数，不向窗口或远程设备转发任何配置事件内容。 */
+  modelsRevision = 0
   private socket: RemoteSocket | null = null
   private connected = false
   private readonly listeners = new Map<MuxFrameHandler, StatusHandler | undefined>()
@@ -272,6 +274,11 @@ export class RemoteMux {
       } else if (item.type === 'cancel' && typeof item.eventId === 'string') {
         this.resolved(item.eventId)
       } else if (item.type === 'emit' && Array.isArray(item.args)) {
+        if (item.event === 'settings/document-updated' || item.event === 'llm/adapters-updated' ||
+            item.event === 'credentials/record-updated' || item.event === 'credentials/reference-updated') {
+          this.modelsRevision++
+          return
+        }
         const [first, running] = item.args
         if (item.event === 'api-session/added' && isRecord(first) && typeof first.sessionId === 'string') {
           // 子代理需要 parentSessionId 和 mode，不能用普通会话地址订阅。

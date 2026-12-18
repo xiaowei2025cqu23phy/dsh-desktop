@@ -667,14 +667,20 @@ export class ConfigStore {
     this.db.upsertTaskQueueEntry(entry)
   }
 
-  /** 合并指定分区后持久化。数组分区(如 scheduledTasks)整体替换。 */  update<K extends keyof AppConfig>(section: K, patch: Partial<AppConfig[K]>): AppConfig[K] {
+  /** 合并指定分区后持久化。数组分区(如 scheduledTasks)整体替换。 */
+  update<K extends keyof AppConfig>(section: K, patch: Partial<AppConfig[K]>): AppConfig[K] {
+    const previous = this.config[section]
     if (Array.isArray(patch)) {
       this.config[section] = patch as never
     } else {
       this.config[section] = this.merge(this.config[section], patch)
     }
     if (section === 'harness') this.migrateHarnessConfig()
-    this.save()
+    // 这三个分区同时在官方设置和本地抽屉中即改即存，保存失败时两边都必须读到旧值。
+    if (!this.save() && (section === 'screensaver' || section === 'notifications' || section === 'updater')) {
+      this.config[section] = previous
+      throw new Error('桌面端设置未保存，请检查数据目录是否可写。')
+    }
     return this.config[section]
   }
 
@@ -686,7 +692,7 @@ export class ConfigStore {
    * 是原子的,因此目标文件要么是旧的完整内容、要么是新的完整内容。
    * 覆盖前把上一版留作 `config.json.bak`,供损坏时回退。
    */
-  private save(): void {
+  private save(): boolean {
     const tmp = `${this.path}.tmp`
     try {
       mkdirSync(dirname(this.path), { recursive: true })
@@ -700,6 +706,7 @@ export class ConfigStore {
         }
       }
       renameSync(tmp, this.path)
+      return true
     } catch (error) {
       console.error('[config] 保存失败:', error)
       try {
@@ -707,6 +714,7 @@ export class ConfigStore {
       } catch {
         // 清理失败无影响。
       }
+      return false
     }
   }
 

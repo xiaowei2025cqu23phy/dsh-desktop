@@ -8,6 +8,8 @@
 2. `GET /?token=…` 禁止自动跳转。303 响应的 `Set-Cookie` 给出 `dsh-auth-<id>=v1.…`。HTTP 和 WebSocket 握手都带这个 Cookie。Bearer 无效。Web UI 用自己所在实例的完整启动 URL 登录。
 3. 仅用带 Cookie 的 `GET /` 返回 200 判断就绪。桌面端为官方 npx 首次安装预留 20 分钟，本地命令为 5 分钟。收到 URL 后登录检查限时 60 秒。进程退出时丢弃地址、Cookie 和所有流。不要把带令牌的 URL 写进状态或诊断报告。
 
+主窗口启动时，在 `web` 和 `--port` 之间加入桌面端专用的 `--patch <绝对路径>`。该选项仅对本次进程有效，不能写回保存的命令模板。安装、来源限制和去掉补丁重试的规则见[桌面端设置插件](DESKTOP-SETTINGS.md)。
+
 ## 一元 RPC
 
 `POST /api/session/list`，正文为 JSON，路径与 `method` 一致。响应必须匹配 `rpcId`。
@@ -36,7 +38,9 @@ HTTP 200 也可能含 `result:{ok:false,error:{code,message,details}}`。例如�
 | `settings/update`、`settings/mutate` | `{ns,patch}`、`{ns,ops}` | 设置命名空间视图 |
 | `credentials/describe`、`credentials/set` | `{refs:[…]}`、`{ref,value}` | 凭据元信息、无返回值 |
 
-设置迁移由 rc.4 的 `dsh-settings` 负责。首次启动时若存在旧 `settings.yaml`，上游会先改名为 `settings.yaml.imported`，再导入当前 profile。桌面端不再预先改写它。打开当前设置文档调用 `settings/openSettingsDocument`，参数为 `{}`。
+设置迁移由 rc.4 的 `dsh-settings` 负责。首次启动时若存在旧 `settings.yaml`，上游会先改名为 `settings.yaml.imported`，再导入当前 profile。桌面端不再预先改写它。打开当前设置文档及编辑供应商、凭据均由官方设置处理。表中的发现和写入供应商相关 RPC 仅用于隔离合约测试构造测试模型，桌面端只保留模型目录和默认选择。
+
+官方模型页保存时，已有的 `$events` 流会收到 `settings/document-updated`、`credentials/record-updated`、`credentials/reference-updated` 或 `llm/adapters-updated`。桌面端只递增 `modelsRevision`，在下次状态检查时刷新顶栏模型列表。事件内容不会转发给渲染进程或手机，内嵌会话也不会重载。
 
 `session.history` 在本地把 `session/events.records` 映射成 `events`，保留每条记录的 `event` 包装。旧模型目录别名走 `models/catalog`。`host.describe` 只兼容默认选模字段，不提供版本或目录。工作区列表取 `workspace/follow` 的首个 `baseline.value`，其中有 `items`、`archivedSessionIds`、`pinnedSessionIds`。恢复归档直接调用 `workspace/unarchiveSession`，传 `{request:{sessionId}}`。
 

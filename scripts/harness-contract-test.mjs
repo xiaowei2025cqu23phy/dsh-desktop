@@ -97,7 +97,7 @@ const model = createServer(async (req, res) => {
 })
 const harness = new HarnessManager({
   command: template, cwd, dshHome: home, autoStart: true, restartOnCrash: false, stopOnQuit: true,
-})
+}, join(root, 'plugins/dsh-desktop-settings'))
 const activities = new Map()
 const hub = new EventHub(harness, {
   activities: () => [...activities.values()],
@@ -139,6 +139,9 @@ try {
   await harness.start()
   await until('启动 URL 和鉴权', () => harness.state === 'running', 22 * 60_000)
   const client = harness.client()
+  assert.ok(harness.logs.some(line => line.includes('本次启动加载桌面端设置插件')))
+  assert.ok(!harness.logs.some(line => line.includes('不带桌面端设置插件重试')))
+  assert.ok(!readFileSync(join(home, 'profiles/web/package.json'), 'utf8').includes('@dsh-desktop/settings'))
   assert.match(client.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/)
   assert.ok(harness.getLaunchToken()?.length === 43)
   assert.ok(!JSON.stringify([harness.status(), harness.logs]).includes(harness.getLaunchToken()))
@@ -153,17 +156,26 @@ try {
   assert.deepEqual(await client.rpc('credentials.describe'), {})
   const models = new ModelManager(() => client)
   const baseURL = `http://127.0.0.1:${address.port}/v1`
-  const discovered = await models.discoverModels(baseURL, 'openai-completions', 'dummy')
+  // 测试夹具直接走官方 RPC。桌面端只消费配置好的目录和默认值。
+  const discovered = await client.rpc('llm.discoverModels', {
+    settingsNs: 'llm-pi-ai', request: { baseURL, api: 'openai-completions', apiKey: 'dummy' },
+  })
   assert.equal(discovered[0].id, 'local-test')
-  await models.addCustomProvider({
-    id: 'contract', displayName: 'Contract', api: 'openai-completions',
-    baseURL, apiKey: 'dummy', models: 'local-test',
-    modelDetails: [{ id: 'local-test', contextWindow: 128000 }],
+  const revision = harness.status().modelsRevision
+  await client.rpc('credentials.set', { ref: 'CONTRACT_KEY', value: 'dummy' })
+  await client.rpc('settings.update', {
+    ns: 'llm-pi-ai', patch: { providers: { contract: {
+      displayName: 'Contract', api: 'openai-completions', baseURL, apiKeyEnv: 'CONTRACT_KEY',
+      models: [{ id: 'local-test', contextWindow: 128000 }],
+    } } },
   })
   const selection = { provider: 'contract', model: 'local-test' }
-  assert.ok((await models.providers()).some(p => p.provider === selection.provider))
+  await until('官方设置触发顶栏模型目录刷新', () => harness.status().modelsRevision > revision)
+  assert.ok((await client.rpc('llm.providers')).providers.some(p => p.provider === selection.provider))
   assert.ok((await models.models()).groups.some(g => g.id === selection.provider))
+  const beforeSelection = harness.status().modelsRevision
   await models.setDefault(selection.provider, selection.model)
+  await until('默认模型刷新', () => harness.status().modelsRevision > beforeSelection)
   assert.deepEqual((await client.rpc('models.catalog')).default, selection)
   console.log('✓ settings、credentials、模型发现、目录和默认选择')
 
@@ -292,7 +304,7 @@ try {
   console.log('✓ 重启后旧客户端失效、新令牌登录、会话持久化与订阅恢复')
   const reloaded = new ModelManager(() => fresh)
   assert.deepEqual((await reloaded.models()).default, selection)
-  await reloaded.removeProvider(selection.provider)
+  await fresh.rpc('settings.mutate', { ns: 'llm-pi-ai', ops: [{ op: 'unset', path: ['providers', selection.provider] }] })
   assert.ok(!(await reloaded.models()).groups.some(group => group.id === selection.provider))
   console.log('✓ 默认模型持久化，settings/mutate 移除测试供应商')
 } finally {

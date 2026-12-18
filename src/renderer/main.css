@@ -160,6 +160,8 @@ select:disabled { opacity: 0.55; }
 /* ---- 内容区 ---- */
 #content { flex: 1; position: relative; min-height: 0; }
 .harness-view { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* 在工作台和工作区保留已连接的 guest，但不透出会话或设置弹窗。 */
+.harness-view.hidden { visibility: hidden; pointer-events: none; }
 
 /* ---- 工作台视图 ---- */
 .workbench {
@@ -257,9 +259,15 @@ select:disabled { opacity: 0.55; }
 }
 
 /* ---- 设置抽屉 ---- */
+.drawer-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 8, 15, 0.36);
+  z-index: 19;
+}
 .drawer {
   position: fixed;
-  top: var(--topbar-h);
+  top: 0;
   right: 0;
   bottom: 0;
   width: 400px;
@@ -270,7 +278,8 @@ select:disabled { opacity: 0.55; }
   padding: 0 16px 24px;
   box-shadow: -12px 0 32px rgba(0, 0, 0, 0.4);
 }
-.drawer.hidden { display: none; }
+.drawer.hidden, .drawer-mask.hidden, .drawer .hidden { display: none; }
+body:has(.drawer:not(.hidden)) .pet-canvas { visibility: hidden; }
 
 .drawer-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -281,17 +290,6 @@ select:disabled { opacity: 0.55; }
 }
 .drawer-head h2 { font-size: 16px; }
 
-.drawer-group {
-  display: none;
-  margin: 18px 0 8px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-dim);
-  letter-spacing: 1px;
-  border-bottom: 1px dashed var(--border);
-  padding-bottom: 5px;
-}
-.drawer-group:first-child { margin-top: 6px; }
 .drawer-nav { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; padding: 10px 0 8px; position: sticky; top: 48px; z-index: 3; background: var(--bg-panel); }
 .drawer-tab { border: 1px solid var(--border); background: var(--bg-panel-2); color: var(--text-dim); border-radius: 7px; padding: 7px 4px; font-size: 12px; cursor: pointer; }
 .drawer-tab:hover { color: var(--text); border-color: var(--accent); }
