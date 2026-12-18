@@ -1,7 +1,7 @@
 /**
  * 模型管理:通过 harness 协议读取/切换模型。
  *
- * - `llm.providers` + `llm.models`:可配置 Provider 目录与模型目录。
+ * - `llm.listConfigurableProviders` + `models.catalog`:可配置 Provider 目录与模型目录。
  * - `settings.replace('agent-default-model', …)`:设置新会话默认模型(热生效)。
  * - `settings.update('llm-pi-ai', …)` + `credentials.set`:添加自定义 OpenAI 兼容网关。
  * - `llm.discoverModels`:从网关拉取模型清单。
@@ -52,7 +52,7 @@ export function inferContextWindow(modelId: string): number | undefined {
 }
 
 export interface ModelGroup {
-  /** Provider 路由 id(与 llm.providers 的 provider 对应)。 */
+  /** Provider 路由 id(与 llm.listConfigurableProviders 的 provider 对应)。 */
   id: string
   name: string
   models: ModelEntry[]
@@ -92,77 +92,34 @@ export class ModelManager {
     return this.client()
   }
 
-  /** Provider 目录(llm.providers)。 */
   async providers(): Promise<ProviderView[]> {
-    if (this.get().protocol === 'slash') {
-      // 官方 0.1.2-rc.1+:llm/listConfigurableProviders 返回 Provider 配置目录。
-      const list = await this.get().rpc<Array<{
-        provider: string
-        displayName: string
-        settingsNs: string
-        settingsPath: string[]
-        declared?: boolean
-      }>>('llm.listConfigurableProviders')
-      return (list ?? []).map((item) => ({
-        provider: item.provider,
-        displayName: item.displayName,
-        settingsNs: item.settingsNs,
-        settingsPath: item.settingsPath ?? [],
-        active: item.declared !== false,
-      }))
-    }
-    const result = await this.get().rpc<{ providers: ProviderView[] }>('llm.providers')
-    return result.providers
+    const list = await this.get().rpc<Array<{
+      provider: string
+      displayName: string
+      settingsNs: string
+      settingsPath: string[]
+      declared?: boolean
+    }>>('llm.listConfigurableProviders')
+    return list.map((item) => ({
+      provider: item.provider,
+      displayName: item.displayName,
+      settingsNs: item.settingsNs,
+      settingsPath: item.settingsPath ?? [],
+      active: item.declared !== false,
+    }))
   }
 
-  /** 模型目录(llm.models)。 */
-  async models(): Promise<{ groups: ModelGroup[]; failures: Array<{ id: string; name: string; message: string }> }> {
-    if (this.get().protocol === 'slash') {
-      // 官方 0.1.2-rc.1+:session/modelCatalog 的结构与桌面端模型目录一致。
-      const catalog = await this.get().rpc<{ groups?: ModelGroup[] }>('session.modelCatalog')
-      return { groups: catalog.groups ?? [], failures: [] }
-    }
-    const result = await this.get().rpc<{
-      groups: ModelGroup[]
-      failures: Array<{ id: string; name: string; message: string }>
-    }>('llm.models')
-    return { groups: result.groups ?? [], failures: result.failures ?? [] }
+  async models(): Promise<{
+    groups: ModelGroup[]
+    failures: Array<{ id: string; name: string; message: string }>
+    default?: DefaultSelection
+  }> {
+    return this.get().rpc('models.catalog')
   }
 
-  /** 当前默认模型:官方 0.1.2-rc.1+ 走 session/modelCatalog,旧版走 host.describe;未配置时返回 null。 */
-  async defaultSelection(): Promise<DefaultSelection | null> {
-    const client = this.get()
-    try {
-      const catalog = await client.rpc<{ default?: { provider?: string; model?: string; reasoningEffort?: string } }>('session.modelCatalog')
-      const def = catalog.default
-      if (typeof def?.provider === 'string' && typeof def.model === 'string') {
-        return { provider: def.provider, model: def.model, reasoningEffort: def.reasoningEffort }
-      }
-    } catch {
-      /* 旧版没有 modelCatalog:退回 host.describe。 */
-    }
-    try {
-      const result = await client.rpc<{ provider?: string; model?: string }>('host.describe')
-      if (typeof result.provider !== 'string' || typeof result.model !== 'string') return null
-      return { provider: result.provider, model: result.model }
-    } catch {
-      return null
-    }
-  }
-
-  /**
-   * 设置默认模型:通过 session.selectModel 写入(host 侧会同时持久化为新会话默认)。
-   *
-   * 不依赖 session.list(该接口在 harness 高负载时会非常慢):直接创建一个空会话
-   * 承载该选择。会话会出现在会话列表中,可被后续任务复用。
-   * @returns 被应用的会话 id。
-   */
-  async setDefault(provider: string, model: string): Promise<{ appliedToSession: string }> {
-    const client = this.get()
-    const created = await client.rpc<{ sessionId: string }>('session.create', {})
-    const sessionId = created.sessionId
-    await client.rpc('session.selectModel', { sessionId, provider, model })
-    return { appliedToSession: sessionId }
+  /** session/selectModel 只作用于一个会话，默认选择由独立的设置命名空间持久化。 */
+  async setDefault(provider: string, model: string): Promise<void> {
+    await this.get().rpc('settings.replace', { ns: 'agent-default-model', section: { provider, model } })
   }
 
   /** 添加自定义 Provider(OpenAI 兼容网关)。密钥经 credentials.set 写入。 */
@@ -209,23 +166,12 @@ export class ModelManager {
 
   /** 从网关拉取模型清单(llm.discoverModels)。 */
   async discoverModels(baseURL: string, api: string, apiKey: string): Promise<ModelEntry[]> {
-    if (this.get().protocol === 'slash') {
-      // 官方 0.1.2-rc.1+:llm/discoverModels 直接返回数组(settingsNs + request 双参数)。
-      const list = await this.get().rpc<ModelEntry[]>('llm.discoverModels', {
-        settingsNs: 'llm-pi-ai',
-        baseURL: baseURL.trim(),
-        api: api.trim() || 'openai-completions',
-        ...(apiKey.trim() !== '' ? { apiKey: apiKey.trim() } : {}),
-      })
-      return list ?? []
-    }
-    const result = await this.get().rpc<{ models: ModelEntry[] }>('llm.discoverModels', {
+    return this.get().rpc<ModelEntry[]>('llm.discoverModels', {
       settingsNs: 'llm-pi-ai',
       baseURL: baseURL.trim(),
       api: api.trim() || 'openai-completions',
       ...(apiKey.trim() !== '' ? { apiKey: apiKey.trim() } : {}),
     })
-    return result.models ?? []
   }
 
   /** 删除一个自定义 Provider(清空 llm-pi-ai.providers.<id>)。 */

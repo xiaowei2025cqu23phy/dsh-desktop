@@ -55,15 +55,15 @@ Download from [GitHub Releases](https://github.com/xiaowei2025cqu23phy/dsh-deskt
 
 Uninstalling keeps user config and wallpapers (does not delete `%APPDATA%`); for a full cleanup remove `%APPDATA%/DeepSeek Harness Desktop` manually.
 
-> Requirements: **Windows x64**, **Node.js ≥ 22.13** (24 LTS recommended).
+> The app targets **Windows x64**. The pinned harness declares support for Node.js `^24.22.3 || >=26.13.1`.
 > The packaged build bundles the Electron runtime and uses its built-in `node:sqlite` — no external database needed. A system Node is only used for source builds/tests, and for hosting the harness via `npx`.
-> Tip: Run `npx @deepseek-ai/dsh web` and configure a model API key first for the best experience.
+> Configure your model key in the embedded Web UI on first launch.
 
 ### 🆕 Fresh-install in 3 steps (for new machines)
 
 The installer ships without the agent runtime and without any config/keys (by design — privacy first). On a new PC:
 
-1. **Install Node.js (LTS)** — download the Windows Installer (.msi, LTS 22/24) from https://nodejs.org/zh-cn/download and click through; or run `winget install OpenJS.NodeJS.LTS` in PowerShell. Verify with `node -v` in a new terminal. (Slow network? `npm config set registry https://registry.npmmirror.com`.)
+1. **Install Node.js (LTS)** — download the Windows Installer (.msi, matching the version range above) from https://nodejs.org/zh-cn/download and click through; or run `winget install OpenJS.NodeJS.LTS` in PowerShell. Verify with `node -v` in a new terminal. (Slow network? `npm config set registry https://registry.npmmirror.com`.)
 2. **Install this desktop app** — download the installer above (or the portable zip) and run it.
 3. **Add a model API key** — open the app → open the built-in Web UI (Settings → Service → Open Web UI) → Settings → Models, and enter a model API key (e.g. DeepSeek official). Keys stay on your machine.
 
@@ -76,7 +76,7 @@ The installer ships without the agent runtime and without any config/keys (by de
 
 ### ✨ Highlights
 
-- **Embedded Web UI**: native control bar + the full harness Web UI (sessions, tools, plugins). **Dual-instance support**: the built-in page and the 🧪 button in the top bar switch between the *official release* (`npx`) and a *local fork* build, each with its own port / `DSH_HOME` / credentials. The instance's origin and capabilities are **auto-probed** — users who only have the official dsh get a fully working app, and fork-only enhancements (sidebar file browser, text/image preview, …) appear only when the probe finds them, so no dead entry points on an official instance.
+- **Embedded Web UI** includes sessions, tools, and plugins. The 🧪 button switches between the main and preview instances. Each process reports its own login URL and uses a separate `DSH_HOME` by default.
 - **Screensaver (system screensaver replacement)**: after N idle minutes, a fullscreen wallpaper + clock appears; click, key, wheel, or touch exits instantly (mouse movement does not, so a jittery mouse doesn't dismiss it). **Purely visual — it runs no agent task**, spending no tokens or CPU. Can be registered as the Windows system screensaver, with the previous settings backed up and restored.
 - **Phone remote control (PWA)**: scan the QR code to connect over LAN — send tasks, watch live streaming progress, stop tasks; **one-tap approval/question cards** — no more waiting forever when the agent asks for permission. Add it to the home screen to use it like an app. Remote access is LAN-only and auto-disables after 2 hours by default; **never expose the harness via tunneling, port forwarding or a public reverse proxy**. **A valid token is the access decision**: a phone or script holding it connects right away, so holding the token means holding control of this PC — the real protections are LAN-only reachability plus token secrecy. Control stays on the desktop: pause every connection at once, pause/blacklist an individual device (a paused or blacklisted device is rejected even with a valid token), auto-pause on lock/sleep, and optionally bind only the current LAN IP (default is 0.0.0.0 on all adapters, including VPN/virtual ones).
 - **PWA offline shell (optional HTTPS)**: enabling HTTPS in settings generates a self-signed certificate covering every local LAN IP. After trusting it once on the phone, the Service Worker registers — the app shell is cached and opens offline, and "Add to Home Screen" works. Over plain HTTP browsers refuse to register a Service Worker, so the PWA runs as an ordinary tab instead.
@@ -87,7 +87,7 @@ The installer ships without the agent runtime and without any config/keys (by de
 - **Default chat mode**: with one toggle, plain messages enter pure chat directly (no workspace bound) — no command prefix needed.
 - **Model selection**: quick default-model switching (DeepSeek official, OpenAI, Anthropic, 37+ catalog providers), plus custom OpenAI-compatible gateways (corporate gateways, Ollama local, etc.); API keys are written securely via `credentials.set`.
 - **Per-surface wallpapers + beads pixel filter**: separate wallpapers for main window / phone / screensaver, crop editor, position offset, mask; import your own images and pixelate them locally (no copyright issues); five built-in packs (Deep Space / Beads / Starfield / Geometric / Cyber) applied to all three surfaces in one click.
-- **Harness hosting**: auto-detects a running `dsh web`, spawns one if missing (default `npx @deepseek-ai/dsh web`), restarts on crash, and takes over automatically when an external instance disappears.
+- **Harness hosting** runs `@deepseek-ai/dsh@0.3.0-rc.4` on a port assigned by the OS and can restart the process after a crash.
 - **AI activity center & local memory**: one place to see remote task status, source and workspace; per-workspace local project memory (summary / conventions / commands / notes) with drafts generated from README and package.json; injection is off by default and only joins a task's context for matching directories once you explicitly enable it.
 - **Auditable timeline & tiered notifications**: tasks, approvals, questions and memory usage form an exportable, clearable local timeline; approval, question, success and failure notifications toggle independently with quiet hours.
 - **Serial task queue**: tasks persist into a queue and line up behind a running one; failures retry automatically (exponential backoff 30s/60s, max 2 attempts); tasks interrupted by an app restart are marked failed and can be retried by hand; the workbench "task queue" panel supports cancel and retry-now.
@@ -121,9 +121,7 @@ npm install
 npm start        # build and launch the desktop app
 ```
 
-On first launch it probes `http://127.0.0.1:3080`: an existing harness is adopted; otherwise it runs `npx --yes @deepseek-ai/dsh web --port 3080` automatically (requires Node.js ≥ 22.13).
-
-> Tip: run `npx @deepseek-ai/dsh web` and configure a model API key first for the best experience.
+The desktop starts `npx --yes @deepseek-ai/dsh@0.3.0-rc.4 web --port 0 --no-open` by default. It connects only to the loopback URL printed on that process's stdout.
 
 ## Feature Details
 
@@ -131,7 +129,7 @@ On first launch it probes `http://127.0.0.1:3080`: an existing harness is adopte
 
 The "default model" dropdown in the top bar lists every configured provider and model:
 
-- Selecting one writes through `session.selectModel`; the harness **also persists it as the default for new sessions** — hot-applied, no restart.
+- The top bar saves the default for new sessions through `settings/replace`. `session/selectModel` changes a single session.
 - **Settings → Add custom provider** registers an OpenAI-compatible gateway (presets: DeepSeek official / OpenAI / Ollama local / custom), with "fetch models from gateway" discovery. API keys are written via `credentials.set`, never stored in plaintext config.
 - Fuller model management (keys, catalog providers, reasoning parameters) lives in the embedded Web UI under **Settings → Models**.
 
@@ -154,9 +152,7 @@ The screensaver is a **pure screensaver**: a fullscreen wallpaper and clock. It 
 
 ### Harness service
 
-- **auto (default)**: probe for a running instance (port 3080 or a custom one), host one if there is none.
-- **external**: connect to an external address only (e.g. another machine on the LAN).
-- **managed**: always host it from the desktop. The launch command has **one-click templates**: official latest (`npx @deepseek-ai/dsh`, auto-downloaded), official pinned version (e.g. `@deepseek-ai/dsh@0.1.1-rc.2`), or a local repo script (browse to `run-local.cmd`); you can also type a custom command (e.g. `pnpm dsh web --port {port}`).
+The desktop manages only the instances it starts. It ignores the legacy `mode`, `port`, `url`, and `launchToken` settings. You can configure automatic startup, working directory, `DSH_HOME`, and shutdown behavior. A custom launch script must support `--port 0 --no-open` and print the same login URL format.
 
 ### Appearance · wallpapers
 
@@ -194,7 +190,7 @@ Phone features:
 - **Auto-reconnect**: exponential backoff after network drops; returns to the same conversation
 - **Security**: Bearer token (the only access decision) + device pause/blacklist + RPC allowlist + file-browse allowlist (workspaces/preset roots only, 403 otherwise), LAN only
 
-The bottom of the sidebar has **🗄 Archived**: archived sessions can be restored with one tap (they return to their original workspace group; refreshed automatically when the desktop hosts the service, and after a restart when hosted externally).
+The **🗄 Archived** section restores sessions to their original workspace through `workspace/unarchiveSession`.
 
 ## QQ Bot Remote Control (optional)
 
@@ -241,7 +237,7 @@ npm start        # build + electron .
 
 npm test         # offline test suite (no harness needed): command parsing, RPC protocol, approval flow, task queue, SQLite, gateway disconnect
 npm run lint     # ESLint (flat config, type-aware rules)
-npm run smoke    # smoke test: RPC client + model catalog (needs a running harness)
+npm run smoke    # isolated DSH_HOME, real harness, and local model fixture
 
 npm run pack          # package installer + portable zip into release/
 npm run pack:zip      # portable zip only
@@ -265,9 +261,10 @@ src/main/          main process
   index.ts         entry (single-instance lock, /s screensaver arg, event hub, startup orchestration)
   config.ts        config read/write and legacy-config migration (userData/config.json)
   ipc.ts           IPC handler registration
-  harness.ts       harness process hosting (probe/takeover/spawn/health/restart)
+  harness.ts       process launch, URL parsing, readiness and restart
   client.ts        HTTP RPC client (POST /api/<method> + mux event stream)
-  rpc-protocol.ts  RPC protocol adapter (typert slash vs legacy dot: capability table + arg envelopes)
+  rpc-protocol.ts  pinned RPC method and argument mapping
+  remote-mux.ts    WebSocket subscriptions and interaction responses
   gateway.ts       LAN gateway (Bearer token, device pause/blacklist, RPC & file allowlists, SSE)
   tls-cert.ts      self-signed X.509 generation (pure node:crypto, for the PWA offline shell)
   remote-commands.ts  remote command processor (shared by QQ/TG/PWA: tasks, approvals, questions, sessions, schedules)
@@ -279,13 +276,11 @@ src/main/          main process
   models.ts        model catalog, default-model switching, custom provider wizard
   screensaver.ts   screensaver (idle detection, fullscreen window, system registration)
   appearance.ts    per-surface wallpapers and the beads pixel filter
-  workspace-registry.ts  workspace registry and path allowlist
   db.ts            SQLite local storage (activity/audit/task queue, legacy JSON migration)
   event-hub.ts     mux event broadcast
   notifications.ts tiered notifications and quiet hours
   updater.ts       version check
   diagnostics.ts   diagnostics collection
-  settings-heal.ts harness settings self-heal (backs up before rewriting)
   tray.ts / windows.ts  system tray and window management
 src/preload.ts     preload (IPC bridge; the renderer never touches Electron directly)
 src/renderer/      renderer (classic scripts, no bundler)
@@ -301,23 +296,13 @@ scripts/           build, smoke, e2e and offline test scripts
 
 ### Harness wire protocol
 
-The desktop app implements deepseek-harness's HTTP RPC protocol directly and speaks **two harness generations**:
-
-- **Official `@deepseek-ai/dsh` 0.1.2-rc.1+** (typert slash protocol): protocol and per-method argument envelopes are negotiated at probe time; browser token auth (`?token=` exchanged for a persistent cookie); model catalog via `session/modelCatalog`; providers via `llm/listProviders` / `llm/listConfigurableProviders`; custom providers written through `settings/update` + `settings/mutate` + `credentials/set`.
-- **Legacy / self-built forks** (dot protocol): automatic fallback for `llm.models`, `llm.providers`, `workspace.*`, `host.describe`, and friends.
-- Unary calls: `POST /api/<method>` with `{type:'client-request', rpcId, method, payload}`; responses are `{type:'server-response', rpcId, result}`; loopback needs no token.
-- Event stream: `GET /api/events.mux` (SSE / WebSocket auto-negotiated); `session/event` frames drive the phone PWA and bot channels.
-- Session history replay (the official build has no `session.history`): read `projections.asOfSeq` from `session/list`, then pull records via `session/page` and replay message-level events to the phone and QQ clients.
-- Key methods: `session.list/create/prompt/cancel/rename/selectModel`, `session.modelCatalog`, `session.page`, `llm.listProviders/listConfigurableProviders/discoverModels`, `settings.update/mutate`, `credentials.set`, `workspace.create/rename/delete`.
-
-Protocol details may evolve with the harness; argument envelopes (typert: `_request` / `request` / flat) are adapted per method, and where the official build drops a legacy method the desktop degrades or bridges it (e.g. `workspace.list` synthesized from session cwd).
+The desktop targets `@deepseek-ai/dsh@0.3.0-rc.4`. A login token is exchanged for a cookie used in HTTP RPCs and the WebSocket handshake. History comes from `session/events`. Live updates use `session/follow` over `/api/remote.mux`. See the [Harness 0.3 contract](docs/HARNESS-0.3-CONTRACT.md) for parameters, frames, and the isolated test.
 
 ## Known Limitations
 
 - Mobile browsers generally refuse to preview PDFs inside an iframe; the phone offers "open in new tab / download" instead.
 - The screensaver is purely visual (wallpaper + clock) and carries no interaction; watch what the agent is doing in the main Web UI or on the phone PWA.
 - System screensaver registration is Windows-only (registry-based; original settings are backed up before registering and restored on unregister); macOS/Linux use the built-in idle-detection mode instead.
-- The event stream negotiates automatically: older harness versions only accept WebSocket (HTTP 426), newer ones also support SSE; both are compatible.
 - The screensaver window follows system screensaver behavior (no auto-wake from sleep).
 - The PWA offline shell needs HTTPS plus a one-time certificate trust; changing network or adapter changes the LAN IP and requires trusting the new certificate.
 

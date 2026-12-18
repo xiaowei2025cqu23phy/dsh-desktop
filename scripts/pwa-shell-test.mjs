@@ -95,7 +95,6 @@ for (const [label, needle] of markers) {
 const groupKeyMatch = /function groupKey\(path\)\s*\{[\s\S]*?\n {2}\}/.exec(bundle)
 check('产物可提取 groupKey', groupKeyMatch !== null, true)
 if (groupKeyMatch !== null) {
-  // eslint-disable-next-line no-new-func -- 测试需要执行产物里的实现
   const groupKey = new Function(`${groupKeyMatch[0]}; return groupKey`)()
   check('groupKey 反斜杠形式', groupKey('C:\\Users\\x'), 'c:/users/x')
   check('groupKey 正斜杠形式', groupKey('C:/Users/x'), 'c:/users/x')

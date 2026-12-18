@@ -1,5 +1,5 @@
 /**
- * mux 事件中枢:单一 WebSocket/SSE 连接订阅 harness 会话事件,广播给所有订阅者
+ * mux 事件中枢:通过当前托管进程的 Remote WebSocket 订阅事件,广播给所有订阅者
  * (屏保窗口、远程手机客户端等)。断线自动重连,订阅者无需感知传输细节。
  *
  * 除转发外只多做一件事:为**还没有活动行的会话**派生活动记录。活动的另一个写入者是
@@ -15,7 +15,7 @@
  */
 
 import { activeConfigStore, type ActivityRecord, type ConfigStore } from './config'
-import type { HarnessManager } from './harness'
+import type { HarnessManager, HarnessStatus } from './harness'
 import type { ServerRequest } from './client'
 import { evictOldest, isRecord, turnEndFailure } from './remote-util'
 
@@ -47,11 +47,13 @@ export class EventHub {
     this.injected = config ?? null
     // 上次运行遗留的派生活动不会再有 turn/end 收尾,启动即收摊,避免徽标永远停在「运行中」。
     this.settleStaleRows()
-    this.harness.on('status', (status: { state: string }) => {
-      if (status.state === 'running' || status.state === 'external') {
-        this.attach()
-      }
-    })
+    this.harness.on('status', this.onStatus)
+    this.onStatus(this.harness.status())
+  }
+
+  private readonly onStatus = (status: HarnessStatus): void => {
+    if (status.state === 'running') this.attach()
+    else this.detach()
   }
 
   /** 订阅会话事件流,返回退订函数。 */
@@ -90,18 +92,23 @@ export class EventHub {
       }
     }, (ok) => {
       this.connected = ok
-      if (!ok) {
-        // 事件流断开:外部 harness 可能已被关闭,触发桌面端自动接管。
-        this.harness.recheck()
-      }
     })
   }
 
-  dispose(): void {
+  private detach(): void {
+    if (!this.stopMux) return
     this.stopMux?.()
     this.stopMux = null
-    this.subscribers.clear()
+    this.connected = false
     this.derived.clear()
+    // 物理连接的短暂中断由 mux 自行恢复。托管进程退出后不会再有 turn/end。
+    this.settleStaleRows('托管服务已停止，会话跟踪中断')
+  }
+
+  dispose(): void {
+    this.harness.off('status', this.onStatus)
+    this.detach()
+    this.subscribers.clear()
   }
 
   /** 活动表所在配置仓库:优先构造时注入的,否则取进程内当前实例。 */
@@ -109,15 +116,15 @@ export class EventHub {
     return this.injected ?? activeConfigStore()
   }
 
-  /** 应用启动时,把上一次运行遗留的派生行收摊(它们不会再收到 turn/end)。显式行不在此处处理。 */
-  private settleStaleRows(): void {
+  /** 清理无法再等到 turn/end 的派生行，显式任务仍由队列维护。 */
+  private settleStaleRows(reason = '桌面端已重启，该会话不再受跟踪'): void {
     const store = this.store()
     if (store === null) return
     const now = Date.now()
     for (const item of store.activities()) {
       if (!item.id.startsWith(DERIVED_ID_PREFIX)) continue
       if (item.status !== 'running' && item.status !== 'waiting' && item.status !== 'queued') continue
-      store.upsertActivity({ ...item, status: 'failed', lastEvent: '桌面端已重启,该会话不再受跟踪', updatedAt: now })
+      store.upsertActivity({ ...item, status: 'failed', lastEvent: reason, updatedAt: now })
     }
   }
 
@@ -207,10 +214,12 @@ export class EventHub {
     const store = this.store()
     if (store === null) return
     let state = this.derived.get(sessionId)
+    let needsInsert = false
     if (state === undefined) {
       // 首次见到该会话:只查一次已有活动行(显式行优先;上次运行留下的派生行沿用同一 id)。
       const existing = store.activities().find((item) => item.sessionId === sessionId)
       if (existing === undefined && !create) return
+      needsInsert = existing === undefined
       state = existing === undefined
         ? {
             activityId: `${DERIVED_ID_PREFIX}${sessionId}`,
@@ -233,7 +242,7 @@ export class EventHub {
     const status = patch.status ?? state.status
     const title = state.explicit ? state.title : patch.title ?? state.title
     const lastEvent = state.explicit ? state.lastEvent : patch.lastEvent ?? state.lastEvent
-    if (status === state.status && title === state.title && lastEvent === state.lastEvent) return
+    if (!needsInsert && status === state.status && title === state.title && lastEvent === state.lastEvent) return
     state.status = status
     state.title = title
     state.lastEvent = lastEvent

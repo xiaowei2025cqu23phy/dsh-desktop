@@ -52,11 +52,17 @@ export function promptTitleFrom(text: string): string {
 }
 
 export interface HistoryEventLike {
-  event?: { type?: string; data?: { message?: { content?: unknown }; chunk?: unknown } }
+  event?: { type?: string; data?: { content?: unknown; source?: unknown; message?: { content?: unknown }; chunk?: unknown } }
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** user/message 也承载时间、技能等上下文。只把用户输入当成标题、记忆和导出内容。 */
+export function historyUserContent(data: unknown): unknown {
+  if (!isRecord(data) || (isRecord(data.source) && data.source.kind !== 'user')) return undefined
+  return data.content ?? (isRecord(data.message) ? data.message.content : undefined)
 }
 
 /**

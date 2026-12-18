@@ -1,30 +1,15 @@
-/**
- * DeepSeek Harness HTTP RPC 客户端(最小协议实现)。
- *
- * 协议要点(与 deepseek-harness `dsh-host-apiproxy` 对齐):
- * - 一元调用:POST /api/<method>,body = { type:'client-request', rpcId, method, payload },
- *   响应 = { type:'server-response', rpcId, result:{ ok, value | error } }。
- * - 事件流:GET /api/events.mux,SSE 帧 data: { type:'server-request', rpcId, method, payload },
- *   其中 method 即帧类型(session/event 等),payload 即帧体。
- * - 回环地址(Host 头为 127.0.0.1 等)直接通过浏览器信任栅栏,无需令牌。
- */
-
+/** 0.3.0-rc.4 的 HTTP RPC 和已认证的 Remote WebSocket 共用一个进程会话。 */
 import { randomUUID } from 'node:crypto'
-import { toWireMethod, toWirePayload, type RpcProtocol } from './rpc-protocol'
+import { RemoteMux } from './remote-mux'
+import { toWireMethod, toWirePayload } from './rpc-protocol'
+import { isRecord } from './remote-util'
 
-export type RpcResult<T> = { ok: true; value: T } | { ok: false; error: RpcError }
-
-export interface RpcError {
-  code: string
-  message: string
-  details: unknown
-}
-
-export interface ServerResponse {
-  type: 'server-response'
-  rpcId: string
-  result: RpcResult<unknown>
-}
+// 内嵌 Web UI 初次加载插件目录时，rc.4 在 Windows 上可能阻塞其他请求数十秒。
+// 给会话、工作区与模型目录读取留足时间。就绪检查和写操作不受影响。
+const CATALOG_READS = new Set([
+  'session/list', 'session/events', 'workspace/list', 'models/catalog',
+  'llm/listConfigurableProviders', 'llm/listProviders',
+])
 
 export interface ServerRequest {
   type: 'server-request'
@@ -34,7 +19,7 @@ export interface ServerRequest {
 }
 
 export class HarnessError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly details?: unknown) {
     super(message)
     this.name = 'HarnessError'
   }
@@ -44,453 +29,163 @@ export function isHarnessError(error: unknown): error is HarnessError {
   return error instanceof HarnessError
 }
 
-/** Mux 流回调;返回 false 表示消费方要求断开。 */
 export type MuxFrameHandler = (frame: ServerRequest) => boolean | void
-
-/** /api/respond 的应答回执(服务端是否接受该应答)。 */
 export interface RpcReceipt {
   accepted: boolean
   reason?: string
 }
 
-/** 可变的协议盒:多个 HarnessClient 实例共享一次协商结果。 */
-export interface RpcProtocolBox {
-  value: RpcProtocol
-}
-
-/** 保持原导出路径不变(协议类型现在定义于 rpc-protocol.ts)。 */
-export type { RpcProtocol } from './rpc-protocol'
-
 export class HarnessClient {
-  /** 每次登录(`?token=` 换 cookie)后的会话 cookie(不含属性部分)。 */
+  private readonly lifetime = new AbortController()
   private cookie: string | null = null
-  /** 单飞登录互斥。 */
   private loginFlight: Promise<string | null> | null = null
-  /** 最近一次 probe 的失败信息(null = 成功或从未探测)。 */
-  private probeFailure: { code: string; message: string } | null = null
+  private readonly mux: RemoteMux
 
   constructor(
     readonly baseUrl: string,
-    private readonly launchToken: () => string | null = () => null,
-    /** 端点命名协议共享盒(官方 0.1.2-rc.1+ 斜杠 / 旧版点)。 */
-    private readonly protocolBox: RpcProtocolBox = { value: null },
-  ) {}
-
-  /**
-   * 端点命名协议:官方 0.1.2-rc.1+ 用 `namespace/method`(斜杠,如
-   * `session/list`);旧版与自建 fork 用 `namespace.method`(点,如
-   * `session.list`)。probe 时对两个候选依次协商。
-   */
-  get protocol(): RpcProtocol {
-    return this.protocolBox.value
-  }
-
-  /**
-   * 官方 0.1.2-rc.1+ 鉴权:GET `/ ?token=`(redirect manual)换取持久签名 cookie,
-   * 后续请求凭 cookie 放行。旧版服务(无鉴权,GET / 直接 200)同样安全:无
-   * Set-Cookie 即视为无需登录,空 cookie 无害。
-   * @returns 会话 cookie(无鉴权服务返回 null)。
-   */
-  async login(): Promise<string | null> {
-    if (this.cookie !== null) return this.cookie
-    const token = this.launchToken()
-    if (token === null) return null
-    if (this.loginFlight !== null) return this.loginFlight
-    this.loginFlight = (async () => {
-      try {
-        const response = await fetch(`${this.baseUrl}/?token=${encodeURIComponent(token)}`, {
-          redirect: 'manual',
-          signal: AbortSignal.timeout(20000),
-        })
-        const setCookie = response.headers.get('set-cookie')
-        if (setCookie !== null) {
-          this.cookie = setCookie.split(';')[0] ?? null
-        }
-        return this.cookie
-      } catch {
-        return null
-      } finally {
-        this.loginFlight = null
-      }
-    })()
-    return this.loginFlight
-  }
-
-  /** 统一请求头:JSON 内容 + 已登录 cookie。 */
-  private headers(): Record<string, string> {
-    const result: Record<string, string> = { 'content-type': 'application/json' }
-    if (this.cookie !== null) result.cookie = this.cookie
-    return result
-  }
-
-  /** 401 时尝试一次重新鉴权(服务重启换 token 后 cookie 过期);成功则回 true。 */
-  private async reauthOnUnauthorized(): Promise<boolean> {
-    if (this.cookie === null && this.launchToken() === null) return false
-    this.cookie = null
-    await this.login()
-    return this.cookie !== null
-  }
-
-  /** 应答服务端请求(审批 / 提问等 server-request 帧)。
-   * result 需携带原帧的 rpcId 对应的 value,原样透传给 harness 的 /api/respond。
-   */
-  async respond(rpcId: string, result: { ok: true; value: unknown }, timeoutMs = 15000): Promise<RpcReceipt> {
-    const response = await fetch(`${this.baseUrl}/api/respond`, {
-      method: 'POST',
-      headers: this.headers(),
-      body: JSON.stringify({ type: 'client-response', rpcId, result }),
-      signal: AbortSignal.timeout(timeoutMs),
+    private readonly launchToken: () => string | null,
+  ) {
+    this.mux = new RemoteMux({
+      baseUrl,
+      signal: this.lifetime.signal,
+      authenticate: () => this.authCookie(),
+      unauthorized: (cookie) => this.invalidate(cookie),
+      history: (sessionId, throughSeq, maxMessages) =>
+        this.rpc('session.events', { sessionId, throughSeq, maxMessages }),
+      result: (args, timeout) => this.rpc('$events/result', args, timeout),
     })
-    if (!response.ok) {
-      throw new HarnessError('http-' + String(response.status), `HTTP ${response.status} on /api/respond`)
-    }
-    return await response.json() as RpcReceipt
   }
 
-  /**
-   * 探测目标地址是否为可用的 dsh harness,并协商端点命名协议与 payload
-   * 形状。先试官方 0.1.2-rc.1+ 的斜杠端点(`session/list` + `{args}` 包装),
-   * 再试旧版/自建 fork 的点端点(`session.list` + 裸 payload);第一个成功者
-   * 被固定为后续所有调用的协议。官方网关对"端点存在但参数形状不符"返回
-   * 业务错误码而非 404——这种响应同样确认协议(参数形状不影响探测)。
-   */
-  async probe(timeoutMs = 12000): Promise<boolean> {
-    // ⚠ 探针**不能**用 session/list:它随会话数线性变慢。实测在 233 个会话的实例上
-    // 稳定耗时 19–20 秒(每次都如此,不只首次),而探针超时是 12 秒 —— 于是 harness
-    // 明明已经起来、也能正常服务,却被判为"未就绪",180 秒后报错并重启,永久循环。
-    //
-    // 改用 `GET /`(带已登录 cookie):它只校验服务在听且 cookie 被接受,实测 15ms。
-    // 未鉴权时返回 401,这正好是对"token 还没读到"的如实反馈,不会假报成功。
-    await this.login()
+  /** 只接受本次启动 URL 以 303 返回的签名 cookie，不跟随跳转、不转发 token。 */
+  async login(timeoutMs = 20000): Promise<string | null> {
+    this.lifetime.signal.throwIfAborted()
+    if (this.cookie !== null) return this.cookie
+    if (this.loginFlight !== null) return this.loginFlight
+    const token = this.launchToken()
+    if (!token) return null
+    this.loginFlight = this.exchange(token, timeoutMs)
     try {
+      const cookie = await this.loginFlight
+      this.lifetime.signal.throwIfAborted()
+      this.cookie = cookie
+      return this.cookie
+    } finally {
+      this.loginFlight = null
+    }
+  }
+
+  private deadline(timeoutMs: number): AbortSignal {
+    return AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(timeoutMs)])
+  }
+
+  private async exchange(token: string, timeoutMs: number): Promise<string | null> {
+    const url = new URL('/', this.baseUrl)
+    url.searchParams.set('token', token)
+    const response = await fetch(url, { redirect: 'manual', signal: this.deadline(timeoutMs) })
+    await response.body?.cancel()
+    if (response.status !== 303) return null
+    const cookie = response.headers.getSetCookie().find((line) => /^dsh-auth-[\w-]+=v1\./.test(line))
+    return cookie?.split(';', 1)[0] ?? null
+  }
+
+  private async authCookie(timeoutMs?: number): Promise<string> {
+    const cookie = await this.login(timeoutMs)
+    if (!cookie) throw new HarnessError('unauthorized', 'Harness 登录失败，未取得签名 Cookie')
+    return cookie
+  }
+
+  /** 只清除发出该请求时用的凭据，避免并发 401 清掉刚刷新的 cookie。 */
+  private invalidate(cookie: string): void {
+    if (this.cookie === cookie) this.cookie = null
+  }
+
+  /** 仅在托管进程已报告 URL 后检查根页面。无需读取会话或下载 HTML。 */
+  async probe(timeoutMs = 12000): Promise<boolean> {
+    try {
+      const cookie = await this.authCookie(timeoutMs)
       const response = await fetch(`${this.baseUrl}/`, {
-        redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
-        ...(this.cookie !== null ? { headers: { cookie: this.cookie } } : {}),
+        headers: { cookie }, redirect: 'manual', signal: this.deadline(timeoutMs),
       })
-      if (response.status === 401) {
-        // cookie 可能因服务重启而失效:清掉后下一轮会重新登录。
-        this.cookie = null
-        this.probeFailure = { code: 'unauthorized', message: 'HTTP 401 on /' }
-        return false
-      }
-      // 200/30x 都说明服务在正常应答。
-      // 顺带定下协议:0.1.2-rc.1+ 一律斜杠协议,首次会话建立时(见 login 后的
-      // rpcRaw 协商)若发现是点协议会被纠正,这里只是给个正确概率更高的初值。
-      if (this.protocolBox.value === null) this.protocolBox.value = 'slash'
-      this.probeFailure = null
-      return true
-    } catch (error) {
-      this.probeFailure = { code: 'unknown', message: String(error) }
+      await response.body?.cancel()
+      if (response.status === 401) this.invalidate(cookie)
+      return response.status === 200
+    } catch {
       return false
     }
   }
 
-  /** 最近一次 probe 的失败详情(null = 成功或从未探测);401 表示需要 launch token。 */
-  lastProbeFailure(): { code: string; message: string } | null {
-    return this.probeFailure
+  /** 稳定的桌面端接口。兼容别名只做本地转换，不尝试已移除的端点。 */
+  async rpc<T>(method: string, payload: unknown = {}, timeoutMs?: number): Promise<T> {
+    const name = method.replace('.', '/')
+    const wire = toWireMethod(name)
+    timeoutMs ??= CATALOG_READS.has(wire) ? 120_000 : 30_000
+    if (wire === 'workspace/list') return await this.mux.workspaces(timeoutMs) as T
+    const value = await this.rpcRaw(wire, toWirePayload(wire, payload), timeoutMs)
+    if (name === 'session/history' && isRecord(value) && Array.isArray(value.records)) {
+      // 历史消费方需要 {event} 包装。保留原始 session.events 的 records 和游标。
+      return { events: value.records, cursor: value.cursor, hasMore: value.hasMore } as T
+    }
+    if (name === 'workspace/create' && isRecord(value) && isRecord(value.workspace)) {
+      return { ...value, ...value.workspace } as T
+    }
+    if (name === 'llm/providers') return { providers: value } as T
+    if (name === 'host/describe' && isRecord(value)) return (value.default ?? {}) as T
+    return value as T
   }
 
-  /** 一元 RPC 调用,返回业务值;失败抛 HarnessError。 */
-  async rpc<T>(method: string, payload: unknown = {}, timeoutMs = 30000): Promise<T> {
-    const wireMethod = toWireMethod(this.protocolBox.value, method)
-    // 官方 0.1.2-rc.1+ 没有旧版的一些方法:提供别名/降级,避免整条链路抛 404。
-    if (this.protocolBox.value === 'slash') {
-      if (method === 'session.prompt') {
-        // 官方 schema 要求 requestId(桌面端旧调用不带),统一补一个。
-        const params = (payload ?? {}) as Record<string, unknown>
-        if (typeof params.requestId !== 'string' || params.requestId === '') {
-          payload = { ...params, requestId: randomUUID() }
-        }
-      }
-      if (method === 'credentials.describe') {
-        // 官方签名要求 refs 列表(凭据名数组);调用方未指定时查空集(返回 {})。
-        const params = (payload ?? {}) as Record<string, unknown>
-        if (!Array.isArray(params.refs)) payload = { ...params, refs: [] }
-      }
-      if (method === 'host.describe') {
-        try {
-          return await this.rpcRaw<T>('host/describe', toWirePayload(this.protocolBox.value, 'host/describe', payload), timeoutMs)
-        } catch (error) {
-          if (error instanceof HarnessError && error.code === 'http-404') {
-            return { version: '', cwd: '', canOpenPath: false } as T
-          }
-          throw error
-        }
-      }
-      if (method === 'session.history') {
-        // 官方历史桥:session/list 取会话 asOfSeq → session/page 拉记录,
-        // 过滤出 message 级 event 记录(chunkrow 流式碎片对历史回放无意义)。
-        const params = (payload ?? {}) as { sessionId?: string; maxMessages?: number }
-        const sessionId = params.sessionId
-        if (typeof sessionId !== 'string' || sessionId === '') return { events: [] } as T
-        let seq = 0
-        try {
-          const raw = await this.rpcRaw<{ items?: Array<{ sessionId?: string; asOfSeq?: number; projections?: { asOfSeq?: number } }> }>(
-            'session/list',
-            { args: { _request: { sessionId } } },
-            timeoutMs,
-          )
-          const found = (raw.items ?? []).find((item) => item.sessionId === sessionId)
-          seq = found?.projections?.asOfSeq ?? found?.asOfSeq ?? 0
-        } catch {
-          seq = 0
-        }
-        if (seq <= 0) {
-          // 单会话过滤不可用:全量拉取后再找(会话多时较慢,仅在首次回放历史时发生)。
-          try {
-            const raw = await this.rpcRaw<{ items?: Array<{ sessionId?: string; asOfSeq?: number; projections?: { asOfSeq?: number } }> }>(
-              'session/list',
-              { args: { _request: {} } },
-              Math.max(timeoutMs, 30000),
-            )
-            const found = (raw.items ?? []).find((item) => item.sessionId === sessionId)
-            seq = found?.projections?.asOfSeq ?? found?.asOfSeq ?? 0
-          } catch {
-            seq = 0
-          }
-        }
-        if (seq <= 0) return { events: [] } as T
-        const page = await this.rpcRaw<{ records?: Array<{ type?: string; event?: unknown }>; hasMore?: boolean }>(
-          'session/page',
-          {
-            args: {
-              request: {
-                address: { kind: 'session', sessionId },
-                throughSeq: seq,
-                maxMessages: typeof params.maxMessages === 'number' ? params.maxMessages : 40,
-              },
-            },
-          },
-          timeoutMs,
-        )
-        const events = (page.records ?? [])
-          .filter((record) => record.type === 'event' && record.event !== undefined)
-          .map((record) => record.event)
-        return { events } as T
-      }
-      if (method === 'workspace.list') {
-        // 官方没有 workspace/list:由会话的 cwd 合成工作区列表。
-        const raw = await this.rpcRaw<{ items?: Array<{ cwd?: string }> }>('session/list', toWirePayload(this.protocolBox.value, 'session/list', {}), timeoutMs)
-        const byPath = new Map<string, string>()
-        for (const item of raw.items ?? []) {
-          if (typeof item.cwd === 'string' && item.cwd !== '' && !byPath.has(item.cwd)) {
-            byPath.set(item.cwd, item.cwd.split(/[\\/]/).filter(Boolean).pop() ?? item.cwd)
-          }
-        }
-        const items = [...byPath.entries()].map(([path, title]) => ({ workspaceId: path, title, path }))
-        return { items } as T
-      }
-      if (method === 'workspace.create') {
-        // 官方返回 { workspace: {...} }:展平为旧调用方期望的 { workspaceId } 形状。
-        const value = await this.rpcRaw<{ workspace?: { workspaceId?: string } }>('workspace/create', toWirePayload(this.protocolBox.value, 'workspace/create', payload), timeoutMs)
-        const id = value?.workspace?.workspaceId
-        return (id === undefined ? value : { workspaceId: id, ...value.workspace }) as T
-      }
-      if (method === 'workspace.rename' || method === 'workspace.delete') {
-        // 合成列表给出的 workspaceId 是路径;官方端点需要注册表 id:先用
-        // workspace/create 换取(同一路径返回既有工作区),再执行操作。
-        const params = { ...((payload ?? {}) as Record<string, unknown>) }
-        const id = params.workspaceId
-        if (typeof id === 'string' && /[\\/]/.test(id)) {
-          const created = await this.rpcRaw<{ workspace?: { workspaceId?: string } }>('workspace/create', toWirePayload(this.protocolBox.value, 'workspace/create', { path: id }), timeoutMs)
-          const realId = created?.workspace?.workspaceId
-          if (typeof realId === 'string' && realId !== '') params.workspaceId = realId
-        }
-        return await this.rpcRaw<T>(wireMethod, toWirePayload(this.protocolBox.value, wireMethod, params), timeoutMs)
-      }
-    }
-    return this.rpcRaw<T>(wireMethod, toWirePayload(this.protocolBox.value, wireMethod, payload), timeoutMs)
-  }
-
-  /** 一元 RPC wire 传输:按已给定(协商好的)端点名发请求并解析响应。 */
-  private async rpcRaw<T>(wireMethod: string, payload: unknown = {}, timeoutMs = 30000): Promise<T> {
-    const response = await fetch(`${this.baseUrl}/api/${wireMethod}`, {
-      method: 'POST',
-      headers: this.headers(),
-      body: JSON.stringify({
-        type: 'client-request',
-        rpcId: randomUUID(),
-        method: wireMethod,
-        payload,
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    if (response.status === 401 && await this.reauthOnUnauthorized()) {
-      return await this.rpcRaw<T>(wireMethod, payload, timeoutMs)
-    }
-    if (!response.ok) {
-      throw new HarnessError('http-' + String(response.status), `HTTP ${response.status} on /api/${wireMethod}`)
-    }
-    const message = await response.json() as ServerResponse
-    if (message.type !== 'server-response' || message.rpcId === undefined) {
-      throw new HarnessError('bad-response', '服务端返回了无法识别的响应')
-    }
-    if (message.result.ok) return message.result.value as T
-    const error = message.result.error
-    throw new HarnessError(error.code, error.message)
-  }
-
-  /**
-   * 订阅 mux 事件流(自动重连,带指数退避)。
-   *
-   * 传输协商:不同 harness 版本对 /api/events.mux 的实现不同 —— 旧版只接受
-   * WebSocket upgrade(HTTP 请求返回 426),新版额外提供 SSE。优先 WebSocket,
-   * 连接失败时回退 SSE;重连沿用上次成功的传输。
-   *
-   * @param onFrame - 每帧回调;返回 false 时主动断开且不重连。
-   * @param onStatus - 连接状态变化回调。
-   * @returns 手动停止函数。
-   */
-  openMux(onFrame: MuxFrameHandler, onStatus?: (connected: boolean, error?: string) => void): () => void {
-    let stopped = false
-    let aborted = false
-    const abort = new AbortController()
-    const muxUrl = `${this.baseUrl}/api/events.mux`
-    const wsUrl = muxUrl.replace(/^http/, 'ws')
-    let transport: 'ws' | 'sse' | null = null
-
-    const run = async (): Promise<void> => {
-      let delayMs = 500
-      while (!stopped && !aborted) {
-        const useWs = transport === 'ws' || (transport === null && await wsSupported(muxUrl, abort.signal))
-        try {
-          onStatus?.(true)
-          if (useWs) {
-            transport = 'ws'
-            await this.pumpWebSocket(wsUrl, abort.signal, onFrame, () => { stopped = true })
-          } else {
-            transport = 'sse'
-            await this.pumpSse(muxUrl, abort.signal, onFrame, () => { stopped = true })
-          }
-          if (stopped) break
-          throw new Error('mux 流已结束')
-        } catch (error) {
-          if (stopped || aborted) break
-          const message = error instanceof Error ? error.message : String(error)
-          onStatus?.(false, message)
-          await sleep(delayMs)
-          delayMs = Math.min(delayMs * 2, 15000)
-        }
-      }
-    }
-
-    void run()
-
-    return () => {
-      stopped = true
-      aborted = true
-      abort.abort()
-    }
-  }
-
-  /** WebSocket 通道:逐帧 JSON 解析;连接意外关闭视为流结束(由外层重连)。 */
-  private pumpWebSocket(
-    url: string,
-    signal: AbortSignal,
-    onFrame: MuxFrameHandler,
-    onStop: () => void,
-  ): Promise<void> {
-    return new Promise((resolve, reject) => {
-      let socket: WebSocket | null = null
+  private async rpcRaw(method: string, payload: unknown, timeoutMs: number): Promise<unknown> {
+    const rpcId = randomUUID()
+    const body = JSON.stringify({ type: 'client-request', rpcId, method, payload })
+    const signal = this.deadline(timeoutMs)
+    for (let attempt = 0; ; attempt++) {
+      const cookie = await this.authCookie(timeoutMs)
+      let message: unknown
       try {
-        socket = new WebSocket(url)
-      } catch (error) {
-        reject(error instanceof Error ? error : new Error(String(error)))
-        return
-      }
-      socket.onmessage = (event: MessageEvent) => {
-        try {
-          const frame = JSON.parse(String(event.data)) as ServerRequest
-          if (frame.type !== 'server-request') return
-          if (onFrame(frame) === false) {
-            onStop()
-            socket?.close()
+        const response = await fetch(`${this.baseUrl}/api/${method}`, {
+          method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+          redirect: 'manual', body, signal,
+        })
+        if (!response.ok) {
+          await response.body?.cancel()
+          if (response.status === 401) {
+            this.invalidate(cookie)
+            if (attempt === 0) continue
           }
-        } catch {
-          // 非 JSON 帧忽略。
+          throw new HarnessError(`http-${response.status}`, `HTTP ${response.status} on /api/${method}`)
         }
+        message = await response.json()
+      } catch (error) {
+        // CLI 忙于加载插件时，复用的 HTTP 连接可能被重置。仅重读一次，共享原来的期限。
+        const code = error instanceof TypeError && isRecord(error.cause) ? error.cause.code : undefined
+        if (attempt === 0 && !signal.aborted && CATALOG_READS.has(method) &&
+            (code === 'ECONNRESET' || code === 'UND_ERR_SOCKET' || code === 'EPIPE')) continue
+        throw error
       }
-      socket.onerror = () => {
-        // onclose 随后触发,统一走 close 分支。
+      if (!isRecord(message) || message.type !== 'server-response' || message.rpcId !== rpcId ||
+          !isRecord(message.result) || typeof message.result.ok !== 'boolean') {
+        throw new HarnessError('bad-response', `${method} 响应信封或 rpcId 无效`)
       }
-      socket.onclose = (event: CloseEvent) => {
-        if (signal.aborted) {
-          resolve()
-          return
-        }
-        if (event.code === 1005 || event.code === 1000) {
-          // 正常关闭(含服务端主动结束)。
-          resolve()
-          return
-        }
-        reject(new Error(`WebSocket 关闭(code=${event.code})`))
+      if (message.result.ok) return message.result.value
+      const error = message.result.error
+      if (!isRecord(error) || typeof error.code !== 'string' || typeof error.message !== 'string') {
+        throw new HarnessError('bad-response', `${method} 响应错误格式无效`)
       }
-      signal.addEventListener('abort', () => {
-        socket?.close()
-      })
-    })
-  }
-
-  /** SSE 通道:解析 `data: <json>` 帧;426 或非 200 抛错由外层决定回退。 */
-  private async pumpSse(
-    url: string,
-    signal: AbortSignal,
-    onFrame: MuxFrameHandler,
-    onStop: () => void,
-  ): Promise<void> {
-    const response = await fetch(url, {
-      signal,
-      headers: { accept: 'text/event-stream', ...this.headers() },
-    })
-    if (!response.ok || !response.body) {
-      throw new Error(`mux 流 HTTP ${response.status}`)
-    }
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      let split: number
-      while ((split = buffer.indexOf('\n\n')) >= 0) {
-        const block = buffer.slice(0, split)
-        buffer = buffer.slice(split + 2)
-        const data = block.split('\n')
-          .filter((line) => line.startsWith('data:'))
-          .map((line) => line.slice(5).trim())
-          .join('\n')
-        if (data === '') continue
-        let frame: ServerRequest
-        try {
-          frame = JSON.parse(data) as ServerRequest
-        } catch {
-          continue
-        }
-        if (frame.type !== 'server-request') continue
-        if (onFrame(frame) === false) {
-          onStop()
-          return
-        }
-      }
+      throw new HarnessError(error.code, error.message, error.details)
     }
   }
-}
 
-/** 探测 WebSocket 通道是否可用(HTTP 请求返回 426 说明只接受 upgrade)。 */
-async function wsSupported(url: string, signal: AbortSignal): Promise<boolean> {
-  try {
-    const response = await fetch(url, { signal, headers: { accept: 'text/event-stream' } })
-    if (response.status === 426) return true
-    void response.body?.cancel()
-    if (response.status === 401) return false
-    return !response.ok
-  } catch {
-    return false
+  openMux(onFrame: MuxFrameHandler, onStatus?: (connected: boolean, error?: string) => void): () => void {
+    this.lifetime.signal.throwIfAborted()
+    return this.mux.subscribe(onFrame, onStatus)
   }
-}
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+  respond(rpcId: string, result: { ok: true; value: unknown }, timeoutMs = 15000): Promise<RpcReceipt> {
+    return this.mux.respond(rpcId, result.value, timeoutMs)
+  }
+
+  dispose(): void {
+    this.lifetime.abort(new HarnessError('disposed', '托管服务已停止'))
+    this.mux.stop()
+    this.cookie = null
+  }
 }

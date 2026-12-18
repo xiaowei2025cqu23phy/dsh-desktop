@@ -42,6 +42,7 @@ export const S = {
           const attachment = b.attachment
           if (S.isRecord(attachment) && typeof attachment.attachmentId === 'string') {
             images.push({
+              attachment,
               attachmentId: attachment.attachmentId,
               mediaType: typeof attachment.mediaType === 'string' ? attachment.mediaType : 'image/png',
               name: typeof attachment.name === 'string' ? attachment.name : '',

@@ -44,8 +44,6 @@ export class AppTray {
     const status = this.deps.harness.status()
     const stateLabel: Record<string, string> = {
       idle: '未启动',
-      probing: '探测中…',
-      external: '已连接外部服务',
       running: '运行中',
       starting: '启动中…',
       stopping: '停止中…',

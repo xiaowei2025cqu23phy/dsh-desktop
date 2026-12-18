@@ -18,7 +18,7 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
 
   function clearChat() {
     state.msgLog = []
-    state.lastSeq = 0
+    state.lastSeq = -1
     $('chat-stream').querySelectorAll('.msg').forEach(function (el) { el.remove() })
     $('chat-stream').querySelectorAll('.interaction-card').forEach(function (el) { el.remove() })
     state.approvalCards = {}
@@ -46,7 +46,7 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
           return
         }
         if (!img.attachmentId) return
-        apiRpc('session.attachment', { attachmentId: img.attachmentId }).then(function (res) {
+        apiRpc('session.attachment', { sessionId: state.sessionId, attachment: img.attachment }).then(function (res) {
           if (res && typeof res.data === 'string' && res.data !== '') {
             im.src = 'data:' + (img.mediaType || 'image/png') + ';base64,' + res.data
             box.appendChild(im)
@@ -397,7 +397,8 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
     if (frame.method !== 'session/event') return
     var payload = frame.payload
     if (!S.isRecord(payload)) return
-    if (state.sessionId !== null && payload.sessionId !== state.sessionId) return
+    // EventHub 会转发多个会话。只有选中的会话能推进当前聊天的序号。
+    if (state.sessionId === null || payload.sessionId !== state.sessionId) return
     var event = payload.event
     if (!S.isRecord(event)) return
     if (typeof event.seq === 'number') {
@@ -417,6 +418,7 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
         persistCache()
         break
       case 'user/message': {
+        if (S.isRecord(data.source) && data.source.kind !== 'user') break
         var parts = S.blocksParts(data.content)
         if (parts.text.trim() !== '' || parts.images.length > 0) appendMessage('user', parts.text, parts.images)
         persistCache()
@@ -726,7 +728,7 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
     var loadHistory = function (attempt: number): void {
       apiRpc('session.history', { sessionId: sessionId, maxMessages: 40 }).then(function (data) {
         if (myGen !== historyGeneration) return
-        state.lastSeq = 0
+        state.lastSeq = -1
         state.msgLog = []
         $('chat-stream').querySelectorAll('.msg').forEach(function (el) { el.remove() })
         hideEmpty(false)
@@ -1423,7 +1425,7 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
       statusEl.textContent = ''
       closeSheet($('view-newws'))
       loadSidebar()
-      fillWorkspaceSelect(created.workspaceId)
+      fillWorkspaceSelect(created.workspaceId).catch(function (err) { S.toast(err.message, 'error') })
       // 与 harness Web 一致:建好工作区后直接进入「新对话」选择。
       openNewsessSheet()
     }).catch(function (err) {
@@ -1452,7 +1454,7 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
       $('newws-name').value = ''
       closeSheet($('view-newws'))
       loadSidebar()
-      fillWorkspaceSelect(created.workspaceId)
+      fillWorkspaceSelect(created.workspaceId).catch(function (err) { S.toast(err.message, 'error') })
       // 与 harness Web 一致:建好工作区后直接进入「新对话」选择。
       openNewsessSheet()
     }).catch(function (err) {
@@ -1493,7 +1495,7 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
     apiRpc('workspace.delete', { workspaceId: ws.workspaceId }).then(function () {
       S.toast('工作区已删除', 'ok')
       loadSidebar()
-      fillWorkspaceSelect()
+      fillWorkspaceSelect().catch(function (err) { S.toast(err.message, 'error') })
     }).catch(function (err) {
       S.toast('删除失败:' + err.message, 'error')
     })
@@ -1530,12 +1532,8 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
   }
 
   function loadModels() {
-    return Promise.all([
-      apiRpc('llm.models', {}),
-      apiRpc('host.describe', {}).catch(function () { return {} }),
-    ]).then(function (results) {
-      var data = results[0]
-      var host = results[1] || {}
+    return apiRpc('models.catalog', {}).then(function (data) {
+      var host = data.default || {}
       state.defaultModel = (typeof host.provider === 'string' && typeof host.model === 'string')
         ? { provider: host.provider, model: host.model }
         : null
@@ -1716,7 +1714,7 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
     openSheet($('view-model'))
     var list = $('model-list')
     list.innerHTML = '<p class="empty">加载中…</p>'
-    apiRpc('llm.models', {}).then(function (data) {
+    apiRpc('models.catalog', {}).then(function (data) {
       var groups = data.groups || []
       list.innerHTML = ''
       groups.forEach(function (group) {
@@ -1767,17 +1765,13 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
     applyWallpaper(server)
     $('conn-status').textContent = '连接中…'
     $('conn-status').className = 'conn-status'
-    // 连通判定用双方都有的 session.list;host.describe 仅用于取展示信息,
-    // 官方 0.1.2-rc.1+ 没有该端点,拿不到就按空对象降级。
-    apiRpc('session.list', {}).then(function () {
-      return apiRpc('host.describe', {}).catch(function () { return {} })
-    }).then(function (host) {
+    apiRpc('models.catalog', {}).then(function (catalog) {
       localStorage.setItem('dsh-server', server)
       localStorage.setItem('dsh-token', token)
       $('conn-status').textContent = '已连接 ✓'
       $('conn-status').className = 'conn-status ok'
       state.connected = true
-      enterMain(host)
+      enterMain(catalog.default)
     }).catch(function (err) {
       var message = String(err && err.message ? err.message : err)
       var hint = /令牌无效/.test(message)
@@ -1814,14 +1808,14 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
 
   function enterMain(host) {
     $('set-server').textContent = state.server
-    $('set-harness').textContent = host ? ('v' + (host.version || '?') + ' · ' + (host.cwd || '')) : ''
+    $('set-harness').textContent = host ? host.provider + ' / ' + host.model : '已连接'
     showView('main')
     setChatStatus('空闲', '')
     bindScrollStick()
     connectEvents()
     loadSidebar()
-    fillWorkspaceSelect()
-    loadModels()
+    fillWorkspaceSelect().catch(function (err) { S.toast(err.message, 'error') })
+    loadModels().catch(function (err) { S.toast(err.message, 'error') })
     openSidebar()
     refreshStatusStrip()
     if (statusStripTimer !== null) clearInterval(statusStripTimer)
@@ -1939,7 +1933,7 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
     // 任务
     $('btn-open-task').addEventListener('click', function () {
       closeSidebar()
-      fillWorkspaceSelect(state.currentWsId)
+      fillWorkspaceSelect(state.currentWsId).catch(function (err) { S.toast(err.message, 'error') })
       openSheet($('view-task'))
     })
     $('btn-task-close').addEventListener('click', function () { closeSheet($('view-task')) })
@@ -1951,7 +1945,7 @@ import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTa
     // 设置
     $('btn-open-settings').addEventListener('click', function () {
       closeSidebar()
-      apiRpc('llm.models', {}).then(function (data) {
+      apiRpc('models.catalog', {}).then(function (data) {
         var names = (data.groups || []).map(function (g) {
           return (g.name || g.id) + ': ' + g.models.map(function (m) { return m.name || m.id }).join(', ')
         })

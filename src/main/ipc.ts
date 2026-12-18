@@ -6,7 +6,6 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import type { AppearanceManager } from './appearance'
-import { probeCapabilities } from './capabilities'
 import { previewHarnessConfig, type ConfigStore, type PreviewConfig, type UsageConfig } from './config'
 import type { RemoteGateway } from './gateway'
 import type { HarnessManager } from './harness'
@@ -14,6 +13,7 @@ import type { ModelManager } from './models'
 import { isSameOrUnder } from './path-policy'
 import type { QQBotAdapter } from './qq-bot'
 import type { RemoteCommandProcessor } from './remote-commands'
+import { historyUserContent } from './remote-util'
 import type { ScreensaverController } from './screensaver'
 import type { TelegramBotAdapter } from './telegram-bot'
 import type { UpdateChecker } from './updater'
@@ -36,12 +36,12 @@ export interface IpcDeps {
 export function registerIpc(deps: IpcDeps): void {
   const harnessReady = (): boolean => {
     const state = deps.harness.status().state
-    return state === 'running' || state === 'external'
+    return state === 'running'
   }
   // ---- harness ----
   ipcMain.handle('harness:getStatus', () => deps.harness.status())
-  ipcMain.handle('harness:launchToken', () => deps.harness.getLaunchToken())
-  ipcMain.handle('harness:capabilities', () => probeCapabilities(deps.harness))
+  ipcMain.handle('harness:webUiUrl', (_event, preview: boolean) =>
+    (preview ? deps.preview : deps.harness)?.webUiUrl() ?? null)
   ipcMain.handle('harness:getConfig', () => deps.config.get().harness)
   ipcMain.handle('harness:setConfig', (_event, patch: object) => {
     const next = deps.config.update('harness', patch)
@@ -52,43 +52,56 @@ export function registerIpc(deps: IpcDeps): void {
   ipcMain.handle('harness:stop', () => deps.harness.stop())
   ipcMain.handle('harness:getLogs', () => deps.harness.logs.slice(-200))
   ipcMain.handle('harness:openWebUi', () => {
-    void shell.openExternal(deps.harness.baseUrl())
+    const url = deps.harness.webUiUrl()
+    if (url) void shell.openExternal(url)
   })
 
   // ---- 预览实例(实验版 harness,独立端口) ----
   ipcMain.handle('preview:getStatus', () => deps.preview?.status() ?? null)
-  ipcMain.handle('preview:capabilities', () => deps.preview === undefined ? null : probeCapabilities(deps.preview))
   ipcMain.handle('preview:getConfig', () => deps.config.get().preview)
-  ipcMain.handle('preview:setConfig', (_event, patch: object) => {
+  ipcMain.handle('preview:setConfig', async (_event, patch: object) => {
     const next = deps.config.update('preview', patch) as PreviewConfig
     const manager = deps.preview
     if (manager === undefined) return null
     manager.updateConfig(previewHarnessConfig(next))
-    if (next.enabled) void manager.start()
-    else void manager.stop()
+    if (next.enabled) await manager.start()
+    else await manager.stop()
     return manager.status()
   })
-  ipcMain.handle('preview:start', () => { void deps.preview?.start() })
+  ipcMain.handle('preview:start', () => deps.preview?.start(true))
   ipcMain.handle('preview:stop', () => deps.preview?.stop())
   ipcMain.handle('preview:restart', () => deps.preview?.restart())
   ipcMain.handle('preview:getLogs', () => deps.preview?.logs.slice(-200) ?? [])
   ipcMain.handle('preview:openWebUi', () => {
-    const manager = deps.preview
-    if (manager !== undefined) void shell.openExternal(manager.baseUrl())
+    const url = deps.preview?.webUiUrl()
+    if (url) void shell.openExternal(url)
   })
 
   // ---- models ----
-  ipcMain.handle('models:list', async () => {
-    if (!harnessReady()) {
-      // harness 未就绪(启动期)返回空壳,避免渲染进程轮询抛错刷日志。
-      return { providers: [], groups: [], failures: [], selected: null }
-    }
-    const [providers, models, selected] = await Promise.all([
+  const readModels = async () => {
+    const [providers, models] = await Promise.all([
       deps.models.providers(),
       deps.models.models(),
-      deps.models.defaultSelection(),
     ])
-    return { providers, groups: models.groups, failures: models.failures, selected }
+    return { providers, groups: models.groups, failures: models.failures, selected: models.default ?? null }
+  }
+  // 首启引导与顶栏会同时读取目录。共享在途请求，重启时不能复用上一进程的结果。
+  const loading = new WeakMap<ReturnType<HarnessManager['client']>, ReturnType<typeof readModels>>()
+  ipcMain.handle('models:list', async () => {
+    const empty = { providers: [], groups: [], failures: [], selected: null }
+    if (!harnessReady()) return empty
+    const client = deps.harness.client()
+    let request = loading.get(client)
+    if (!request) {
+      request = readModels().finally(() => loading.delete(client))
+      loading.set(client, request)
+    }
+    try {
+      return await request
+    } catch (error) {
+      if (!harnessReady() || client !== deps.harness.client()) return empty
+      throw error
+    }
   })
   ipcMain.handle('models:setDefault', (_event, provider: string, model: string) =>
     deps.models.setDefault(provider, model))
@@ -311,7 +324,7 @@ export function registerIpc(deps: IpcDeps): void {
     // 让记忆「更主动」,不只依赖 README/package.json。
     try {
       const client = deps.harness.client()
-      const list = await client.rpc<{ items: Array<{ sessionId: string; cwd?: string; updatedAt?: number; blank?: boolean; origin?: string }> }>('session.list', {}, 20000)
+      const list = await client.rpc<{ items: Array<{ sessionId: string; cwd?: string; updatedAt?: number; blank?: boolean; origin?: string }> }>('session.list', {})
       const recent = (list.items ?? [])
         .filter((s) => !s.blank && !(typeof s.origin === 'string' && s.origin !== '') &&
           typeof s.cwd === 'string' && isSameOrUnder(s.cwd, path))
@@ -328,16 +341,15 @@ export function registerIpc(deps: IpcDeps): void {
             const ev = (inner !== null && typeof inner === 'object' ? inner : raw) as Record<string, unknown>
             const data = (ev.data !== null && typeof ev.data === 'object' ? ev.data : {}) as Record<string, unknown>
             if (ev.type === 'user/message') {
-              const message = (data.message !== null && typeof data.message === 'object' ? data.message : {}) as Record<string, unknown>
-              const content = message.content
+              const content = historyUserContent(data)
               if (Array.isArray(content)) {
                 const text = content.map((b) => (b !== null && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string' ? (b as { text: string }).text : '')).join('').trim()
                 if (text !== '') firstMessages.push(text.slice(0, 120))
               }
-            } else if (ev.type === 'tool/call' && typeof ev.name === 'string') {
-              const name = (ev.name as string).toLowerCase()
+            } else if (ev.type === 'tool/call' && typeof data.name === 'string') {
+              const name = data.name.toLowerCase()
               if (/bash|exec|shell|sh|npm|pnpm|yarn|node|tsc|python|pip|git|cargo|\bgo\b/i.test(name)) {
-                const args = typeof ev.arguments === 'string' ? ev.arguments : ''
+                const args = typeof data.arguments === 'string' ? data.arguments : ''
                 const brief = args.replace(/\s+/g, ' ').trim().slice(0, 80)
                 if (brief !== '') toolCommands.push(`${name} ${brief}`)
               }
@@ -462,9 +474,9 @@ export function registerIpc(deps: IpcDeps): void {
       return { version: '', commit: '', builtAt: 0 }
     }
   })
-  // 打开 settings.yaml:走 harness 自身的能力(它知道 DSH_HOME 在哪)。
+  // 由当前 profile 对应的设置提供方打开文档。
   ipcMain.handle('app:openSettingsFolder', async () => {
-    const result = await deps.harness.client().rpc<{ opened: true }>('settings.openDocument')
+    const result = await deps.harness.client().rpc<{ opened: true }>('settings.openSettingsDocument')
     return result
   })
   // 应用自己的数据目录(config.json / local.db / desktop.log / 壁纸 / 证书)。

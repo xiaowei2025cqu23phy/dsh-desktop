@@ -4,7 +4,7 @@
  * - handleText(channel, userId, text):入口,负责指令分发与对话模式。
  * - 对话模式:进入工作区后,非指令消息自动发往该工作区会话,「退出」结束;
  *   上下文按 `${channel}:${userId}` 隔离。
- * - handleInteractionFrame(frame):审批/提问等交互帧的处理(应答走 /api/respond)。
+ * - handleInteractionFrame(frame):审批/提问等交互帧的处理(应答走 $events/result)。
  *   审批「允许/拒绝」、选择题「选 N」;待办在下次消息回复末尾附带提示,
  *   Telegram 等支持主动推送的通道会即时推送(经 setPush 注入)。
  * - 未识别指令:回复完整指令集(含可直接复制的示例)。
@@ -19,8 +19,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parseCommand, parseTaskOptions, type QQCommand } from './qq-commands'
 import { isPathAllowed, isSameOrUnder, normPath, realpathOrNull } from './path-policy'
-import { dshHomeOf, unarchiveInRegistry } from './workspace-registry'
-import { approvalRisk, deliveredText, evictOldest, fmtAgo, fmtDuration, isRecord, normUserId, promptTitleFrom, turnEndFailure, type HistoryEventLike } from './remote-util'
+import { approvalRisk, deliveredText, historyUserContent, evictOldest, fmtAgo, fmtDuration, isRecord, normUserId, promptTitleFrom, turnEndFailure, type HistoryEventLike } from './remote-util'
 
 /** 单条回复长度上限(超长由通道分段)。 */
 export const MAX_REPLY_LENGTH = 1500
@@ -372,11 +371,16 @@ export class RemoteCommandProcessor {
     }
   }
 
+  /** 后台请求也可能在重启时找不到当前进程，让调用方的 catch 一并处理。 */
+  private async backgroundRpc<T>(method: string, payload: unknown, timeout?: number): Promise<T> {
+    return this.harness.client().rpc<T>(method, payload, timeout)
+  }
+
   /** 会话自动命名(尽力而为):任务=描述、聊天=首句;失败静默,不影响主流程。 */
   private autoRenameSession(sessionId: string, title: string): void {
     const clean = title.replace(/\s+/g, ' ').trim().slice(0, 24)
     if (clean === '') return
-    void this.harness.client().rpc('session.rename', { sessionId, title: clean }, 15000).catch(() => {})
+    void this.backgroundRpc('session.rename', { sessionId, title: clean }, 15000).catch(() => {})
   }
 
   /** 注入流式输出实现(仅支持主动流式的通道,如 QQ 私聊)。 */
@@ -576,8 +580,8 @@ export class RemoteCommandProcessor {
     try {
       const client = this.harness.client()
       const [list, ws] = await Promise.all([
-        client.rpc<{ items: Array<{ sessionId: string; blank?: boolean; origin?: string }> }>('session.list', {}, 20000),
-        client.rpc<{ archivedSessionIds?: string[] }>('workspace.list', {}, 20000),
+        client.rpc<{ items: Array<{ sessionId: string; blank?: boolean; origin?: string }> }>('session.list', {}),
+        client.rpc<{ archivedSessionIds?: string[] }>('workspace.list', {}),
       ])
       const found = (list.items ?? []).find((s) => s.sessionId === sessionId)
       if (found === undefined || found.blank === true) return false
@@ -686,8 +690,8 @@ export class RemoteCommandProcessor {
         target.upsertTaskQueueEntry({ ...next, error: denied, updatedAt: Date.now() })
         return
       }
-      const client = this.harness.client()
       try {
+        const client = this.harness.client()
         if (next.sessionId === null) {
           // 排队任务(尚未创建会话):无工作区的复用"默认任务会话",其余新建工作区/目录会话。
           const key = `${next.channel}:${next.userId}`
@@ -893,8 +897,8 @@ export class RemoteCommandProcessor {
     if (pending.risk === 'high') {
       return '该操作属高风险(写入/删除/执行等),需在电脑桌面端确认;聊天侧的「允许」/「拒绝」对此类请求无效。请在桌面端弹出的审批里操作。'
     }
-    const client = this.harness.client()
     try {
+      const client = this.harness.client()
       const receipt = await client.respond(pending.rpcId, {
         ok: true,
         value: {
@@ -1200,17 +1204,13 @@ export class RemoteCommandProcessor {
   }
 
   private async cmdStatus(): Promise<string> {
-    const client = this.harness.client()
     try {
-      // 官方 0.1.2-rc.1+ 没有 host.describe:拿不到时降级为 '?'。
-      const host = await client.rpc<{ version?: string; cwd?: string; attachedSessions?: number }>('host.describe')
-        .catch(() => ({}) as { version?: string; cwd?: string; attachedSessions?: number })
-      const list = await client.rpc<{ items: Array<{ running?: boolean; blank?: boolean; sessionId: string; title?: string | null; projections?: { values?: { title?: unknown } } | null }> }>('session.list', {}, 20000)
+      const client = this.harness.client()
+      const list = await client.rpc<{ items: Array<{ running?: boolean; blank?: boolean; sessionId: string; title?: string | null; projections?: { values?: { title?: unknown } } | null }> }>('session.list', {})
       const total = (list.items ?? []).length
       const running = (list.items ?? []).filter((s) => s.running === true)
       const lines = [
-        `harness: v${host.version ?? '?'}`,
-        `工作目录: ${host.cwd ?? '?'}`,
+        'harness: 已连接',
         `会话: ${total} 个,运行中 ${running.length} 个`,
       ]
       if (running.length > 0) {
@@ -1229,13 +1229,13 @@ export class RemoteCommandProcessor {
   }
 
   private async cmdSessions(owner: Pick<SessionOwner, 'channel' | 'userId'>, key?: string): Promise<string> {
-    const client = this.harness.client()
     try {
+      const client = this.harness.client()
       // 对话模式中:「会话」列出当前工作区的会话供选择(编号与「进入 ws N」一致)。
       if (key !== undefined) {
         const ctx = this.chatContexts.get(key)
         if (ctx !== undefined && !ctx.label.startsWith('(纯对话')) {
-          const wsData = await client.rpc<{ items: Array<{ workspaceId: string; title?: string; path?: string; sessionIds?: string[] }>; archivedSessionIds?: string[] }>('workspace.list', {}, 20000)
+          const wsData = await client.rpc<{ items: Array<{ workspaceId: string; title?: string; path?: string; sessionIds?: string[] }>; archivedSessionIds?: string[] }>('workspace.list', {})
           const found = (wsData.items ?? []).find((w) => w.title === ctx.label || w.path === ctx.label || w.workspaceId === ctx.label)
           if (found !== undefined) {
             const allSessions = await this.sessionsOfWorkspace(client, found, new Set(wsData.archivedSessionIds ?? []))
@@ -1255,8 +1255,8 @@ export class RemoteCommandProcessor {
         }
       }
       const [list, ws] = await Promise.all([
-        client.rpc<{ items: Array<{ sessionId: string; title?: string | null; running?: boolean; blank?: boolean; origin?: string; updatedAt?: number; projections?: { values?: { title?: unknown } } | null }> }>('session.list', {}, 20000),
-        client.rpc<{ archivedSessionIds?: string[] }>('workspace.list', {}, 20000),
+        client.rpc<{ items: Array<{ sessionId: string; title?: string | null; running?: boolean; blank?: boolean; origin?: string; updatedAt?: number; projections?: { values?: { title?: unknown } } | null }> }>('session.list', {}),
+        client.rpc<{ archivedSessionIds?: string[] }>('workspace.list', {}),
       ])
       const archived = new Set(ws.archivedSessionIds ?? [])
       // 隐藏:未发生的空会话(blank)、子代理(origin)与已归档会话;并按发起者过滤(只显示本人会话)。
@@ -1297,11 +1297,11 @@ export class RemoteCommandProcessor {
   }
 
   private async cmdWorkspaces(owner: Pick<SessionOwner, 'channel' | 'userId'>): Promise<string> {
-    const client = this.harness.client()
     try {
+      const client = this.harness.client()
       const [data, list] = await Promise.all([
-        client.rpc<{ items: Array<{ workspaceId: string; title?: string; path?: string; sessionIds?: string[] }>; archivedSessionIds?: string[] }>('workspace.list'),
-        client.rpc<{ items: Array<{ sessionId: string; cwd?: string; blank?: boolean; origin?: string; running?: boolean }> }>('session.list', {}, 20000),
+        client.rpc<{ items: Array<{ workspaceId: string; title?: string; path?: string; sessionIds?: string[] }>; archivedSessionIds?: string[] }>('workspace.list', {}),
+        client.rpc<{ items: Array<{ sessionId: string; cwd?: string; blank?: boolean; origin?: string; running?: boolean }> }>('session.list', {}),
       ])
       const items = data.items ?? []
       if (items.length === 0) return '暂无工作区'
@@ -1346,8 +1346,8 @@ export class RemoteCommandProcessor {
     if (query === '') return '用法:模型 <模型名/前缀>(如:模型 deepseek-v4)'
     const ctx = this.chatContexts.get(key)
     if (ctx === undefined) return '当前不在对话模式,先发「进入」再切换模型(或直接发「模型」查看列表)'
-    const client = this.harness.client()
     try {
+      const client = this.harness.client()
       const catalog = await client.rpc<{ groups: Array<{ id: string; name?: string; models: Array<{ id: string; name?: string }> }> }>('llm.models')
       const groups = catalog.groups ?? []
       let matches: Array<{ provider: string; model: string }> = []
@@ -1375,8 +1375,8 @@ export class RemoteCommandProcessor {
   }
 
   private async cmdModels(): Promise<string> {
-    const client = this.harness.client()
     try {
+      const client = this.harness.client()
       const data = await client.rpc<{ groups: Array<{ id: string; name?: string; models: Array<{ id: string; name?: string }> }> }>('llm.models')
       const groups = data.groups ?? []
       if (groups.length === 0) return '未配置模型(请在 Web UI 设置 → Models 中添加)'
@@ -1409,9 +1409,9 @@ export class RemoteCommandProcessor {
     // 目标必须存在且可解析;「不存在」与「越权」用不同提示,便于用户区分。
     const realTarget = realpathOrNull(target)
     if (realTarget === null) return { ok: false, message: '路径不存在或无法解析(仅限工作区内文件)' }
-    const client = this.harness.client()
     try {
-      const ws = await client.rpc<{ items: Array<{ path?: string }> }>('workspace.list', {}, 20000)
+      const client = this.harness.client()
+      const ws = await client.rpc<{ items: Array<{ path?: string }> }>('workspace.list', {})
       const roots = [...(ws.items ?? []).map((w) => w.path).filter((p): p is string => typeof p === 'string')]
       if (this.config !== undefined) {
         roots.push(...(this.config.get().remote.presetWorkspaceRoots ?? []))
@@ -1479,7 +1479,7 @@ export class RemoteCommandProcessor {
   /** 生成会话 markdown(PWA 下载与命令端共用)。 */
   async exportSession(sessionId: string): Promise<{ markdown: string; count: number }> {
     const client = this.harness.client()
-    const data = await client.rpc<{ events: Array<{ event?: { type?: string; data?: { message?: { content?: unknown } } } }> }>(
+    const data = await client.rpc<{ events: HistoryEventLike[] }>(
       'session.history', { sessionId, maxMessages: 200 }, 30000,
     )
     const lines: string[] = [`# 会话 ${sessionId}`]
@@ -1487,7 +1487,7 @@ export class RemoteCommandProcessor {
     for (const entry of data.events ?? []) {
       const ev = entry.event
       if (ev === undefined) continue
-      const content = ev.data?.message?.content
+      const content = ev.type === 'user/message' ? historyUserContent(ev.data) : ev.data?.message?.content
       if (ev.type === 'user/message' && Array.isArray(content)) {
         const text = content.map((b) => (b as { text?: string }).text ?? '').join('').trim()
         if (text !== '') { lines.push(`\n## 👤 用户\n\n${text}`); count++ }
@@ -1521,29 +1521,15 @@ export class RemoteCommandProcessor {
     }
   }
 
-  /** 恢复(取消归档)一个会话:改注册表;本应用托管且空闲时自动重启让列表生效。 */
+  /** 通过工作区服务取消归档，不再写注册表或重启进程。 */
   private async cmdRestore(owner: Pick<SessionOwner, 'channel' | 'userId'>, sessionId: string): Promise<string> {
     if (!/^session-/.test(sessionId)) return '用法:恢复 <会话id>(会话被归档时发「会话」会提示)'
     const denied = this.assertOwnership(owner, sessionId)
     if (denied !== null) return denied
     try {
-      const home = dshHomeOf(this.config?.get().harness.dshHome)
-      unarchiveInRegistry(home, sessionId)
+      await this.harness.client().rpc('workspace.unarchiveSession', { sessionId })
       this.appendAudit({ time: Date.now(), type: 'session.restored', sessionId, detail: `恢复归档会话:${sessionId}` })
-      const status = this.harness.status()
-      if (status.state === 'running' || status.state === 'starting') {
-        // 本应用托管的实例:空闲(无运行中会话)时重启一次,让注册表内存态生效。
-        try {
-          const current = await this.harness.client().rpc<{ items: Array<{ running?: boolean }> }>('session.list', {}, 15000)
-          const busy = (current.items ?? []).some((s) => s.running === true)
-          if (!busy) {
-            setTimeout(() => { void this.harness.restart().catch(() => { /* 重启失败会在服务状态体现 */ }) }, 600)
-            return '✅ 会话已恢复,正在刷新服务…'
-          }
-        } catch { /* 查询失败按有任务处理,不冒险重启。 */ }
-        return '✅ 会话已恢复(有任务运行中,服务空闲重启后生效)'
-      }
-      return '✅ 会话已恢复(当前服务由外部程序托管,重启电脑/服务后彻底生效)'
+      return '✅ 会话已恢复'
     } catch (error) {
       return `恢复失败:${error instanceof Error ? error.message : String(error)}`
     }
@@ -1556,8 +1542,8 @@ export class RemoteCommandProcessor {
     try {
       const client = this.harness.client()
       const [list, ws] = await Promise.all([
-        client.rpc<{ items: Array<{ sessionId: string; blank?: boolean; origin?: string; updatedAt?: number; title?: string | null; projections?: { values?: { title?: unknown } } | null }> }>('session.list', {}, 20000),
-        client.rpc<{ archivedSessionIds?: string[] }>('workspace.list', {}, 20000),
+        client.rpc<{ items: Array<{ sessionId: string; blank?: boolean; origin?: string; updatedAt?: number; title?: string | null; projections?: { values?: { title?: unknown } } | null }> }>('session.list', {}),
+        client.rpc<{ archivedSessionIds?: string[] }>('workspace.list', {}),
       ])
       const archived = new Set(ws.archivedSessionIds ?? [])
       // 最老的无标题会话优先(它们最常出现在列表底部、最容易被误当新会话)。
@@ -1585,13 +1571,13 @@ export class RemoteCommandProcessor {
   private async firstUserMessageTitle(sessionId: string): Promise<string> {
     try {
       const client = this.harness.client()
-      const data = await client.rpc<{ events: Array<{ event?: { type?: string; data?: { message?: { content?: unknown } } } }> }>(
+      const data = await client.rpc<{ events: HistoryEventLike[] }>(
         'session.history', { sessionId, maxMessages: 8 }, 15000,
       )
       for (const entry of data.events ?? []) {
         const ev = entry.event
         if (ev === undefined || ev.type !== 'user/message') continue
-        const content = ev.data?.message?.content
+        const content = historyUserContent(ev.data)
         if (!Array.isArray(content)) continue
         const text = content.map((b) => (b as { text?: string }).text ?? '').join('').trim()
         const title = promptTitleFrom(text)
@@ -1637,7 +1623,7 @@ export class RemoteCommandProcessor {
         const chunk = isRecord(data.chunk) ? data.chunk : undefined
         const usage = ev.type === 'assistant/chunk' && isRecord(chunk) && chunk.type === 'usage' && isRecord(chunk.usage)
           ? chunk.usage
-          : undefined
+          : ev.type === 'assistant/message' && isRecord(data.usage) ? data.usage : undefined
         if (usage !== undefined && current !== null && currentIsToday && time >= since) {
           const key = `${current.provider}/${current.model}`
           const entry = byModel.get(key) ?? { ...current, input: 0, output: 0, cache: 0, calls: 0 }
@@ -2096,7 +2082,7 @@ export class RemoteCommandProcessor {
     const entry = target.taskQueue().find((item) => item.id === id)
     if (entry === undefined) return '未找到该队列项。'
     if (entry.sessionId !== null) {
-      await this.harness.client().rpc('session.cancel', { sessionId: entry.sessionId }).catch(() => {})
+      await this.backgroundRpc('session.cancel', { sessionId: entry.sessionId }).catch(() => {})
     }
     target.upsertTaskQueueEntry({ ...entry, status: 'cancelled', nextAttemptAt: null, updatedAt: Date.now() })
     void this.drainQueue().catch(() => {})
@@ -2113,7 +2099,7 @@ export class RemoteCommandProcessor {
     if (entries.length === 0) return '没有待清理的队列项(仅清理你本人未结束的任务)。'
     for (const entry of entries) {
       if (entry.sessionId !== null) {
-        void this.harness.client().rpc('session.cancel', { sessionId: entry.sessionId }).catch(() => {})
+        void this.backgroundRpc('session.cancel', { sessionId: entry.sessionId }).catch(() => {})
       }
       target.upsertTaskQueueEntry({ ...entry, status: 'cancelled', nextAttemptAt: null, updatedAt: Date.now() })
     }
@@ -2190,14 +2176,14 @@ export class RemoteCommandProcessor {
     if (!/^session-/.test(sessionId)) return '请提供完整的会话 id(以 session- 开头)'
     const denied = this.assertOwnership(owner, sessionId)
     if (denied !== null) return denied
-    const client = this.harness.client()
     try {
-      const data = await client.rpc<HistoryEventLike & { events?: HistoryEventLike[] }>('session.history', { sessionId, maxMessages: 2 }, 30000)
+      const client = this.harness.client()
+      const data = await client.rpc<HistoryEventLike & { events?: HistoryEventLike[] }>('session.history', { sessionId, maxMessages: 20 }, 30000)
       const events = data.events ?? []
       const userTexts: string[] = []
       for (const entry of events) {
         const type = entry.event?.type
-        const content = entry.event?.data?.message?.content
+        const content = historyUserContent(entry.event?.data)
         if (type === 'user/message' && Array.isArray(content)) {
           const text = content.map((b) => (b as { text?: string }).text ?? '').join('')
           if (text.trim() !== '') userTexts.push(text)
@@ -2394,10 +2380,10 @@ export class RemoteCommandProcessor {
     if (!/^session-/.test(sessionId)) return '请提供完整的会话 id(以 session- 开头)'
     const denied = this.assertOwnership(owner, sessionId)
     if (denied !== null) return denied
-    const client = this.harness.client()
     try {
+      const client = this.harness.client()
       const [list, data] = await Promise.all([
-        client.rpc<{ items: Array<{ sessionId: string; running?: boolean; title?: string | null; projections?: { values?: { title?: unknown } } | null }> }>('session.list', {}, 20000),
+        client.rpc<{ items: Array<{ sessionId: string; running?: boolean; title?: string | null; projections?: { values?: { title?: unknown } } | null }> }>('session.list', {}),
         client.rpc<{ events: Array<{ event?: { type?: string; seq?: number; data?: { message?: { content?: unknown }; name?: unknown; arguments?: unknown; error?: unknown; reason?: unknown } } }> }>('session.history', { sessionId, maxMessages: 8 }, 30000),
       ])
       const meta = (list.items ?? []).find((s) => s.sessionId === sessionId)
@@ -2488,13 +2474,13 @@ export class RemoteCommandProcessor {
     // 预算闸门:超限且动作为 block 时在这里挡住新任务(含定时任务与「重试」,都走本方法)。
     const denied = await this.budgetDenyReason()
     if (denied !== null) return denied
-    const client = this.harness.client()
     const parsed = parseTaskOptions(description)
     // 「任务 新:描述」= 强制另起一个新任务会话(默认任务会话是复用的)。
     const forceNewSession = /^新:/.test(parsed.description)
     const taskText = forceNewSession ? parsed.description.replace(/^新:\s*/, '') : parsed.description
     if (taskText === '') return '任务描述不能为空'
     try {
+      const client = this.harness.client()
       let workspaceId: string | null = null
       let cwd = parsed.cwd
       // 用户直接给出的目录(「目录:」)必须过白名单,防止越权写入工作区之外。
@@ -2517,7 +2503,7 @@ export class RemoteCommandProcessor {
           if (/[\\/]/.test(fallback)) {
             cwd = fallback
           } else {
-            const workspaces = await client.rpc<{ items: Array<{ workspaceId: string; title?: string; path?: string }> }>('workspace.list')
+            const workspaces = await client.rpc<{ items: Array<{ workspaceId: string; title?: string; path?: string }> }>('workspace.list', {})
             const found = (workspaces.items ?? []).find((w) => w.title === fallback || w.workspaceId === fallback || w.path === fallback)
             if (found === undefined) {
               return `默认工作区「${fallback}」不存在,发送「工作区」查看列表`
@@ -2527,7 +2513,7 @@ export class RemoteCommandProcessor {
         }
       }
       if (parsed.workspaceName !== null) {
-        const workspaces = await client.rpc<{ items: Array<{ workspaceId: string; title?: string; path?: string }> }>('workspace.list')
+        const workspaces = await client.rpc<{ items: Array<{ workspaceId: string; title?: string; path?: string }> }>('workspace.list', {})
         const found = (workspaces.items ?? []).find((w) => w.title === parsed.workspaceName || w.path === parsed.workspaceName)
         if (found === undefined) {
           return `未找到工作区「${parsed.workspaceName}」,发送「工作区」查看列表`
@@ -2624,8 +2610,8 @@ export class RemoteCommandProcessor {
     target: string,
     pushTarget?: { scope: string; targetId: string },
   ): Promise<string> {
-    const client = this.harness.client()
     try {
+      const client = this.harness.client()
       let workspaceId: string | null = null
       let cwd: string | null = null
       let label = target
@@ -2679,7 +2665,7 @@ export class RemoteCommandProcessor {
           if (!allowed.ok) return allowed.message
           cwd = target
         } else {
-          const wsData = await client.rpc<{ items: Array<{ workspaceId: string; title?: string; path?: string; sessionIds?: string[] }>; archivedSessionIds?: string[] }>('workspace.list')
+          const wsData = await client.rpc<{ items: Array<{ workspaceId: string; title?: string; path?: string; sessionIds?: string[] }>; archivedSessionIds?: string[] }>('workspace.list', {})
           const found = (wsData.items ?? []).find((w) => w.title === target || w.workspaceId === target || w.path === target)
           if (found === undefined) {
             return `未找到工作区「${target}」,发送「工作区」查看列表(或直接「进入」开始纯对话)`
@@ -2765,7 +2751,7 @@ export class RemoteCommandProcessor {
   ): Promise<Array<{ sessionId: string; title?: string | null; running?: boolean; updatedAt?: number }>> {
     let items: Array<{ sessionId: string; cwd?: string; blank?: boolean; origin?: string; running?: boolean; updatedAt?: number; title?: string | null; projections?: { values?: { title?: unknown } } | null }> = []
     try {
-      const list = await client.rpc<{ items: Array<{ sessionId: string; cwd?: string; blank?: boolean; origin?: string; running?: boolean; updatedAt?: number; title?: string | null; projections?: { values?: { title?: unknown } } | null }> }>('session.list', {}, 20000)
+      const list = await client.rpc<{ items: Array<{ sessionId: string; cwd?: string; blank?: boolean; origin?: string; running?: boolean; updatedAt?: number; title?: string | null; projections?: { values?: { title?: unknown } } | null }> }>('session.list', {})
       items = list.items ?? []
     } catch {
       return []
@@ -2844,8 +2830,8 @@ export class RemoteCommandProcessor {
   ): Promise<string> {
     const ctx = this.chatContexts.get(ctxKey)
     if (ctx === undefined) return this.fullHelp()
-    const client = this.harness.client()
     try {
+      const client = this.harness.client()
       let owner = this.sessions.get(ctx.sessionId)?.owner
       // 工作区会话 = 助手模式提示词;纯对话 = 朋友模式提示词。
       const mode = owner !== undefined && owner.kind === 'task' ? 'task' : 'chat'
@@ -2902,7 +2888,7 @@ export class RemoteCommandProcessor {
 
   /**
    * 处理 harness 交互帧(审批 / 提问)。
-   * 由宿主从事件流桥接调用;应答统一走 /api/respond,与 PWA 手机端同一路径。
+   * 由宿主从事件流桥接调用;应答统一走 $events/result,与 PWA 手机端同一路径。
    */
   handleInteractionFrame(frame: ServerRequest): void {
     if (frame.type !== 'server-request') return
@@ -3044,7 +3030,7 @@ export class RemoteCommandProcessor {
       const description = this.sessions.get(sessionId)?.taskDescription
       if (description !== undefined && this.push !== null) {
         this.push(owner.channel, owner.userId, '⚠️ 任务因模型流中断,正在自动重试一次…(仍失败常见于中转站:上游读取超时/流式不稳/风控截断)', undefined, owner.pushTarget)
-        void this.harness.client().rpc('session.prompt', {
+        void this.backgroundRpc('session.prompt', {
           sessionId,
           mode: 'queue',
           content: [{ type: 'text', text: this.withModePrompt('task', description) }],
@@ -3158,7 +3144,7 @@ export class RemoteCommandProcessor {
       this.push(owner.channel, owner.userId, '⚠️ 模型流中断,正在自动重试一次…(仍失败常见于中转站:上游读取超时/流式不稳/风控截断)', undefined, owner.pushTarget)
     }
     this.appendAudit({ time: Date.now(), type: 'chat.retry', sessionId, detail: '模型流中断,自动重试一次' })
-    void this.harness.client().rpc('session.prompt', {
+    void this.backgroundRpc('session.prompt', {
       sessionId,
       mode: 'queue',
       content: prompt.parts,
@@ -3182,8 +3168,7 @@ export class RemoteCommandProcessor {
       this.push(pending.channel, pending.userId, buffered.trim().slice(0, 1500), undefined, pending.pushTarget)
       return
     }
-    const client = this.harness.client()
-    void client.rpc<{ events: HistoryEventLike[] }>(
+    void this.backgroundRpc<{ events: HistoryEventLike[] }>(
       'session.history', { sessionId, maxMessages: 2 }, 30000,
     ).then((data) => {
       const events = data.events ?? []
@@ -3275,8 +3260,8 @@ export class RemoteCommandProcessor {
       const a = pending.answers.get(q.id)
       return a !== undefined ? { id: q.id, selected: a.selected, custom: a.custom } : { id: q.id, selected: [] }
     })
-    const client = this.harness.client()
     try {
+      const client = this.harness.client()
       const receipt = await client.respond(pending.rpcId, {
         ok: true,
         value: { sessionId: pending.sessionId, answer: { answers } },
@@ -3312,8 +3297,8 @@ export class RemoteCommandProcessor {
     const answers = pending.questions.map((q) =>
       q.id === questionId ? { id: q.id, selected: [option.label] } : { id: q.id, selected: [] },
     )
-    const client = this.harness.client()
     try {
+      const client = this.harness.client()
       const receipt = await client.respond(pending.rpcId, {
         ok: true,
         value: { sessionId: pending.sessionId, answer: { answers } },

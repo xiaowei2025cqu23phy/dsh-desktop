@@ -3,19 +3,11 @@
  */
 
 interface HarnessStatus {
-  state: 'idle' | 'probing' | 'external' | 'running' | 'starting' | 'stopping' | 'stopped' | 'error'
+  state: 'idle' | 'running' | 'starting' | 'stopping' | 'stopped' | 'error'
   baseUrl: string
   error: string | null
   managed: boolean
   pid: number | null
-}
-
-/** 实例能力探测结果:区分官方版与本地魔改版,列出可用 RPC 特性。 */
-interface InstanceCapabilitiesView {
-  reachable: boolean
-  source: 'official' | 'fork' | 'unknown'
-  probes: Array<{ method: string; label: string; ok: boolean | null; note?: string }>
-  checkedAt: number
 }
 
 interface ModelOptionView {
@@ -244,8 +236,7 @@ interface DesktopApi {
   }
   harness: {
     getStatus(): Promise<HarnessStatus>
-    launchToken(): Promise<string | null>
-    capabilities(): Promise<InstanceCapabilitiesView>
+    webUiUrl(preview: boolean): Promise<string | null>
     getConfig(): Promise<unknown>
     setConfig(patch: object): Promise<HarnessStatus>
     restart(): Promise<void>
@@ -255,7 +246,6 @@ interface DesktopApi {
   }
   preview: {
     getStatus(): Promise<HarnessStatus | null>
-    capabilities(): Promise<InstanceCapabilitiesView | null>
     getConfig(): Promise<unknown>
     setConfig(patch: object): Promise<HarnessStatus | null>
     start(): Promise<void>
@@ -368,7 +358,7 @@ interface SharedHelpers {
 /** Electron <webview> 元素的极简结构类型(渲染进程不引入 Electron 类型)。 */
 interface WebviewElement extends HTMLElement {
   src: string
-  reload(): void
+  loadURL(url: string): Promise<void>
   getURL(): string
   insertCSS(css: string): Promise<string>
   removeInsertedCSS(key: string): Promise<void>

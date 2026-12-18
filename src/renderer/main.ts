@@ -19,16 +19,12 @@ const API = window.dshDesktop
 let discoveredGatewayModels: Array<{ id: string; name?: string; contextWindow?: number; maxTokens?: number }> = []
 
 interface HarnessConfigView {
-  mode: 'auto' | 'external' | 'managed'
-  url: string
-  port: number
   command: string
   autoStart: boolean
   restartOnCrash: boolean
   stopOnQuit: boolean
   dshHome: string | null
   cwd: string | null
-  launchToken: string | null
 }
 
 const GATEWAY_PRESETS: Array<{ label: string; baseURL: string; api: string }> = [
@@ -39,37 +35,37 @@ const GATEWAY_PRESETS: Array<{ label: string; baseURL: string; api: string }> = 
 ]
 
 const STATE_LABEL: Record<string, string> = {
-  idle: '未启动', probing: '探测中…', external: '已连接外部服务', running: '运行中',
+  idle: '未启动', running: '运行中',
   starting: '启动中…', stopping: '停止中…', stopped: '已停止', error: '错误',
 }
 
-let lastBaseUrl = ''
-/** 最近一次成功读到的 launch token:IPC 偶发失败时沿用旧值,避免 URL 抖动导致内嵌页反复重载。 */
-let lastLaunchToken: string | null = null
+let viewInstance = ''
+let modelsInstance = ''
+let modelsRetryAt = 0
 /** 当前查看的实例:stable = 主实例(默认),preview = 实验预览实例。 */
 let viewSource: 'stable' | 'preview' = 'stable'
 let previewStatus: HarnessStatus | null = null
-let previewCaps: InstanceCapabilitiesView | null = null
-  let drawerOpen = false
-  let logsTimer: ReturnType<typeof setInterval> | null = null
-  let webviewWallpaperKey: string | null = null
-    /** 内嵌页加载失败后的自动重试(重启后 harness 启动期会先失败几次)。 */
-    let webviewReloadTimer: ReturnType<typeof setTimeout> | null = null
-  /** 连续失败次数:成功(did-finish-load)清零;超过上限停止自动重试,避免死循环。 */
-  let webviewFailStreak = 0
+let drawerOpen = false
+let logsTimer: ReturnType<typeof setInterval> | null = null
+let webviewWallpaperKey: string | null = null
+let webviewReloadTimer: ReturnType<typeof setTimeout> | null = null
+let webviewFailStreak = 0
 
-/** 排期一次内嵌页自动重载(间隔 2 秒;连续失败上限 12 次 ≈ 24 秒后停手)。 */
+/** 重试前重新核对当前进程的登录 URL，切源或重启后不可重载上个进程的地址。 */
 function scheduleWebviewRetry(): void {
-  const view = harnessView()
-  if (webviewReloadTimer !== null || webviewFailStreak >= 12) return
-    webviewReloadTimer = setTimeout(() => {
-      webviewReloadTimer = null
-      webviewFailStreak += 1
-      // 进入运行态后的重试由 refreshStatus 的 URL 校验驱动,不能只看 webviewFailed
-      // (错误页也会触发 did-finish-load,把该标志清掉)。
-      view.reload()
-    }, 2000)
-  }
+  if (!viewInstance || webviewReloadTimer !== null || webviewFailStreak >= 12) return
+  const key = viewInstance
+  const source = viewSource
+  webviewReloadTimer = setTimeout(() => {
+    webviewReloadTimer = null
+    if (key !== viewInstance || source !== viewSource) return
+    webviewFailStreak += 1
+    void API.harness.webUiUrl(source === 'preview').then((url) => {
+      const view = harnessView()
+      if (key === viewInstance && source === viewSource && url && view.src === url) return view.loadURL(url)
+    }).catch(() => {})
+  }, 2000)
+}
 
 function harnessView(): WebviewElement {
   return document.getElementById('harness-view') as unknown as WebviewElement
@@ -170,76 +166,76 @@ async function refreshStatus(): Promise<void> {
     previewStatus = null
   }
   refreshPreviewChip()
+  $id('main-address').textContent = status.baseUrl
+  $id('preview-address').textContent = previewStatus?.baseUrl ?? ''
   // 桌面宠物:连接/运行状态驱动动画节奏。
-  petBusy = status.state === 'running' || status.state === 'external'
-  lastStableBaseUrl = status.baseUrl
+  petBusy = status.state === 'running'
   // 工作台概览:Harness 状态卡(顶栏已精简)。
   const harnessStat = $id('stat-harness')
   harnessStat.textContent = STATE_LABEL[status.state] ?? status.state
   harnessStat.className = 'wb-stat-value wb-stat-value-sm' +
-    (status.state === 'running' || status.state === 'external' ? ' stat-ok'
+    (status.state === 'running' ? ' stat-ok'
       : status.state === 'error' ? ' stat-err'
         : status.state === 'idle' || status.state === 'stopped' ? ' stat-dim' : ' stat-warn')
   const view = harnessView()
-  // 查看目标:预览实例就绪时可按顶栏按钮切换。
-  const activeUrl = viewSource === 'preview' && previewStatus !== null && previewStatus.baseUrl !== ''
-    ? previewStatus.baseUrl
-    : status.baseUrl
-  // 官方 0.1.2-rc.1+ 需要进程启动 token 才能换取访问 cookie;托管实例从日志捕获,
-  // 这里把 token 附到根 URL 一次性完成鉴权(服务端随后重定向到干净地址)。
-  // IPC 偶发失败时沿用上一次成功的 token,避免 URL 在「带 token/不带 token」间抖动
-  // 导致内嵌页反复重载。
-  let launchToken = viewSource === 'preview' ? null : await API.harness.launchToken().catch(() => null)
-  if (launchToken === null || launchToken === '') launchToken = lastLaunchToken
-  if (launchToken !== null && typeof launchToken === 'string') lastLaunchToken = launchToken
-  let viewUrl = activeUrl
-  if (launchToken !== null && typeof launchToken === 'string' && launchToken !== '') {
-    const parsed = new URL(activeUrl)
-    parsed.searchParams.set('token', launchToken)
-    viewUrl = parsed.href
-  }
-  // 仅当 harness 已就绪(running/external)才设置内嵌页源:启动期过早加载会
-  // 命中「HTTP 已监听、SPA 依赖的服务未就绪」的窗口,首次渲染空白页且不自动恢复。
-  if ((status.state === 'running' || status.state === 'external') && viewUrl !== lastBaseUrl) {
-    lastBaseUrl = viewUrl
-    view.src = viewUrl
-  }
+  const source = viewSource
+  const active = source === 'preview' ? previewStatus : status
   const modelSelect = select('model-select')
-  if ((status.state === 'running' || status.state === 'external') && modelSelect.disabled) {
-    modelSelect.disabled = false
+  const instance = status.state === 'running' ? [status.pid, status.baseUrl].join('|') : ''
+  if (!instance) {
+    modelsInstance = ''
+    modelSelect.disabled = true
+  } else if (instance !== modelsInstance || (modelSelect.disabled && Date.now() >= modelsRetryAt)) {
+    modelsInstance = instance
+    modelSelect.disabled = true
     void loadModels()
   }
-    // harness 就绪后,若内嵌页面仍不在 harness 源上(启动期连接被拒后的错误页,
-    // 错误页也会触发 did-finish-load,不能依赖 webviewFailed 标志),清零重试计数
-    // 并自动重载,直到成功进入 harness 页面。
-    if ((status.state === 'running' || status.state === 'external')) {
-      let current = ''
+
+  if (active?.state === 'running' && active.baseUrl) {
+    const key = [source, active.pid, active.baseUrl].join('|')
+    if (key !== viewInstance) {
+      const url = await API.harness.webUiUrl(source === 'preview').catch(() => null)
+      if (!url || source !== viewSource || new URL(url).origin !== active.baseUrl) return
+      viewInstance = key
+      if (webviewReloadTimer !== null) clearTimeout(webviewReloadTimer)
+      webviewReloadTimer = null
+      webviewFailStreak = 0
+      view.src = url
+    } else {
       try {
-        current = view.getURL()
-      } catch {
-        current = ''
-      }
-      const origin = new URL(activeUrl).origin
-      if (current !== '' && !current.startsWith(origin)) {
-        webviewFailStreak = 0
-        scheduleWebviewRetry()
-      }
+        const current = view.getURL()
+        if (current && new URL(current).origin !== active.baseUrl) scheduleWebviewRetry()
+      } catch { /* webview 还没有完成首次导航 */ }
     }
-  if (status.state === 'error') {
+  } else if (viewInstance !== '') {
+    viewInstance = ''
+    if (webviewReloadTimer !== null) clearTimeout(webviewReloadTimer)
+    webviewReloadTimer = null
+    view.src = 'about:blank'
+  }
+  if (active?.state === 'error') {
     const text = $id('view-error-text')
-    text.textContent = status.error ?? '未知错误'
+    text.textContent = active.error ?? '未知错误'
     $id('view-error').classList.remove('hidden')
   }
 }
 
 async function loadModels(): Promise<void> {
+  const instance = modelsInstance
+  if (!instance) return
+  modelsRetryAt = Infinity
   let result: ModelsListResult
   try {
     result = await API.models.list()
   } catch (error) {
+    if (instance !== modelsInstance) return
     S.toast(`读取模型失败:${error instanceof Error ? error.message : String(error)}`, 'error')
     return
+  } finally {
+    // 空目录可能在内嵌页面配置后变为可用，无需每次刷新状态都读取目录。
+    if (instance === modelsInstance) modelsRetryAt = Date.now() + 30000
   }
+  if (instance !== modelsInstance) return
   const modelSelect = select('model-select')
   const previous = modelSelect.value
   modelSelect.innerHTML = ''
@@ -251,6 +247,7 @@ async function loadModels(): Promise<void> {
     modelSelect.disabled = true
     return
   }
+  modelSelect.disabled = false
   for (const group of result.groups) {
     const optgroup = document.createElement('optgroup')
     optgroup.label = group.name ?? group.id
@@ -837,64 +834,28 @@ function closeDrawer(): void {
 async function loadHarnessConfig(): Promise<void> {
   try {
     const config = await API.harness.getConfig() as HarnessConfigView
-    select('cfg-mode').value = config.mode
-    input('cfg-url').value = config.url
-    input('cfg-port').value = String(config.port)
     input('cfg-command').value = config.command
     input('cfg-dshhome').value = config.dshHome ?? ''
     input('cfg-cwd').value = config.cwd ?? ''
-    input('cfg-launchtoken').value = config.launchToken ?? ''
   } catch (error) {
     S.toast(`读取服务配置失败:${String(error)}`, 'error')
   }
-  try {
-    renderInstanceCaps($id('cap-main'), await API.harness.capabilities())
-  } catch {
-    /* 能力探测失败不打扰 */
-  }
-}
-
-/** 渲染实例来源与能力清单(官方版兼容:魔改特性按探测结果显示,不假设存在)。 */
-function renderInstanceCaps(el: HTMLElement | null, caps: InstanceCapabilitiesView | null): void {
-  if (el === null) return
-  if (caps === null) {
-    el.textContent = '未启用(启用后显示实例来源与能力)'
-    return
-  }
-  if (!caps.reachable) {
-    el.textContent = '实例不可达:来源与能力未知'
-    return
-  }
-  const source = caps.source === 'fork'
-    ? '本地魔改版(自建 fork,带增强功能)'
-    : caps.source === 'official'
-      ? '官方版(npx 发布,下载即用)'
-      : '未知来源(旧版或第三方构建)'
-  const marks = caps.probes.map((probe) =>
-    `${probe.ok === true ? '✓' : probe.ok === false ? '—' : '·'} ${probe.label}`,
-  ).join('  ')
-  el.textContent = `来源:${source}\n能力:${marks}`
-  el.title = '官方版用户只下载官方 dsh 也能完整使用桌面端;“—”表示该增强需要本地魔改版,不会影响官方版任何功能'
 }
 
 /** 顶栏预览按钮角标 + 设置面板状态按钮。 */
 function refreshPreviewChip(): void {
   const btn = $id('btn-preview')
   const state = previewStatus?.state ?? 'idle'
-  const tag = previewCaps?.source === 'fork' ? '本地魔改' : previewCaps?.source === 'official' ? '官方版' : '预览'
-  const label = state === 'running' || state === 'external'
+  const tag = '预览'
+  const label = state === 'running'
     ? `🧪 ${tag}·运行中`
     : state === 'error'
       ? `🧪 ${tag}·错误`
       : `🧪 ${tag}`
   btn.textContent = viewSource === 'preview' ? `{ } ${label}` : label
-  btn.title = previewCaps?.source === 'fork'
-    ? '查看本地魔改版(fork)实例,改动 UI/引擎前先在这里验证'
-    : previewCaps?.source === 'official'
-      ? '查看官方版实例(独立端口/独立 DSH_HOME)'
-      : '查看实验预览实例(独立端口,改动 UI 前先在这里验证)'
+  btn.title = '切换实验预览实例（独立地址和 DSH_HOME）'
   btn.classList.toggle('preview-active', viewSource === 'preview')
-  btn.classList.toggle('stat-ok', state === 'running' || state === 'external')
+  btn.classList.toggle('stat-ok', state === 'running')
   btn.classList.toggle('stat-err', state === 'error')
   const pv = $id('pv-panel-status')
   if (pv !== null) {
@@ -905,28 +866,19 @@ function refreshPreviewChip(): void {
 
 /** 切换 webview 查看主实例/预览实例。 */
 function togglePreviewView(): void {
-  if (viewSource === 'preview') {
-    viewSource = 'stable'
-    const view = harnessView()
-    if (lastStableBaseUrl !== '') view.src = lastStableBaseUrl
-  } else {
-    if (previewStatus === null || (previewStatus.state !== 'running' && previewStatus.state !== 'external')) {
-      S.toast('预览实例未运行,请在设置 → 实验预览实例里启动', 'error')
-      return
-    }
-    viewSource = 'preview'
-    const view = harnessView()
-    view.src = previewStatus.baseUrl
+  if (viewSource === 'stable' && previewStatus?.state !== 'running') {
+    S.toast('预览实例未运行,请在设置 → 实验预览实例里启动', 'error')
+    return
   }
+  viewSource = viewSource === 'stable' ? 'preview' : 'stable'
+  void refreshStatus()
   refreshPreviewChip()
   S.toast(viewSource === 'preview' ? '已切换到实验预览实例' : '已切回主实例', 'ok')
 }
 
-let lastStableBaseUrl = ''
+const OFFICIAL_HARNESS_CMD = 'npx --yes @deepseek-ai/dsh@0.3.0-rc.4 web --port 0 --no-open'
 
-const OFFICIAL_HARNESS_CMD = 'npx --yes @deepseek-ai/dsh web --port {port} --no-open'
-
-/** 命令模板选择:官方最新 / 官方指定版本 / 本机仓库,选中即填入命令框;手动输入时回到「自定义」。 */
+/** 命令模板选择:锁定的官方版本 / 本机仓库,选中即填入命令框;手动输入时回到「自定义」。 */
 function initCommandTemplate(selectId: string, inputId: string): void {
   const templateSelect = $id(selectId) as HTMLSelectElement
   const commandInput = input(inputId)
@@ -935,16 +887,10 @@ function initCommandTemplate(selectId: string, inputId: string): void {
     if (value === '') return
     if (value === 'official') {
       commandInput.value = OFFICIAL_HARNESS_CMD
-    } else if (value === 'official-version') {
-      const version = window.prompt('官方版本号(如 0.1.1-rc.2,必须已在 npm 发布):', '0.1.1-rc.2')
-      if (version === null) { templateSelect.value = ''; return }
-      const trimmed = version.trim()
-      if (trimmed === '') { templateSelect.value = ''; return }
-      commandInput.value = `npx --yes @deepseek-ai/dsh@${trimmed} web --port {port} --no-open`
     } else if (value === 'local') {
       void API.dialog.pickFile().then((file) => {
         if (file === null) { templateSelect.value = ''; return }
-        commandInput.value = `"${file}" web --port {port}`
+        commandInput.value = `${/\.[cm]?js$/i.test(file) ? 'node ' : ''}"${file}" web --port 0 --no-open`
         // 与手动修改命令一样触发保存。
         commandInput.dispatchEvent(new Event('change', { bubbles: true }))
       })
@@ -959,40 +905,24 @@ function initCommandTemplate(selectId: string, inputId: string): void {
 async function loadPreviewConfig(): Promise<void> {
   try {
     const config = await API.preview.getConfig() as {
-      enabled: boolean; url: string; port: number; command: string; dshHome: string | null; cwd: string | null
+      enabled: boolean; command: string; dshHome: string | null; cwd: string | null
     }
     const enabled = $id('pv-enabled') as HTMLInputElement
     enabled.checked = config.enabled
-    input('pv-port').value = String(config.port)
     input('pv-command').value = config.command
     input('pv-dshhome').value = config.dshHome ?? ''
     input('pv-cwd').value = config.cwd ?? ''
   } catch (error) {
     S.toast(`读取预览配置失败:${String(error)}`, 'error')
   }
-  try {
-    const enabled = $id('pv-enabled') as HTMLInputElement
-    if (!enabled.checked) {
-      previewCaps = null
-      renderInstanceCaps($id('cap-preview'), null)
-      return
-    }
-    const caps = await API.preview.capabilities()
-    previewCaps = caps
-    renderInstanceCaps($id('cap-preview'), caps)
-  } catch {
-    previewCaps = null
-    renderInstanceCaps($id('cap-preview'), null)
-  }
   refreshPreviewChip()
 }
 
-async function savePreviewConfig(): Promise<void> {
+async function savePreviewConfig(): Promise<boolean> {
   try {
     const enabled = $id('pv-enabled') as HTMLInputElement
     const patch = {
       enabled: enabled.checked,
-      port: Math.max(1, Math.min(65535, Number(input('pv-port').value) || 3081)),
       command: input('pv-command').value.trim(),
       dshHome: input('pv-dshhome').value.trim() || null,
       cwd: input('pv-cwd').value.trim() || null,
@@ -1000,21 +930,19 @@ async function savePreviewConfig(): Promise<void> {
     await API.preview.setConfig(patch)
     S.toast('预览配置已保存', 'ok')
     void refreshStatus()
+    return true
   } catch (error) {
     S.toast(`保存失败:${String(error)}`, 'error')
+    return false
   }
 }
 
 async function saveHarnessConfig(): Promise<void> {
   try {
     const patch = {
-      mode: select('cfg-mode').value,
-      url: input('cfg-url').value.trim() || 'http://127.0.0.1:3080',
-      port: Math.max(1, Math.min(65535, Number(input('cfg-port').value) || 3080)),
       command: input('cfg-command').value.trim(),
       dshHome: input('cfg-dshhome').value.trim() || null,
       cwd: input('cfg-cwd').value.trim() || null,
-      launchToken: input('cfg-launchtoken').value.trim() || null,
     }
     await API.harness.setConfig(patch)
     S.toast('服务配置已保存', 'ok')
@@ -2150,21 +2078,17 @@ function bindWebview(): void {
   const view = harnessView()
   view.addEventListener('did-fail-load', (event) => {
     const details = event as unknown as { errorCode?: number; errorDescription?: string }
-      // ERR_ABORTED(-3) 是「新加载打断旧加载」的正常事件(重载/切源),不是失败:
-      // 当失败会亮出「harness 不可用」误报,并在每次重载间反复闪烁。
-      if (details.errorCode !== -3) {
-        $id('view-error-text').textContent = `加载失败(${String(details.errorCode)}):${details.errorDescription ?? '未知错误'}`
-        $id('view-error').classList.remove('hidden')
-      }
-    // 失败或中止都排期重试(harness 启动期会先失败几次,服务起来后自动恢复)。
+    // ERR_ABORTED 表示上次导航被新导航取代，切换实例时无需重试。
+    if (details.errorCode === -3 || !viewInstance) return
+    $id('view-error-text').textContent = `加载失败(${String(details.errorCode)}):${details.errorDescription ?? '未知错误'}`
+    $id('view-error').classList.remove('hidden')
     scheduleWebviewRetry()
   })
   view.addEventListener('dom-ready', () => {
-    // 仅隐藏错误浮层;是否真成功以 did-finish-load 为准(错误页也会触发 dom-ready)。
-    $id('view-error').classList.add('hidden')
-    void syncWebviewWallpaper()
+    if (viewInstance) void syncWebviewWallpaper()
   })
   view.addEventListener('did-finish-load', () => {
+    if (!viewInstance || webviewReloadTimer !== null) return
     webviewFailStreak = 0
     $id('view-error').classList.add('hidden')
   })
@@ -2186,9 +2110,9 @@ function bindTopBar(): void {
   $id('btn-preview').addEventListener('click', () => togglePreviewView())
   $id('pv-start').addEventListener('click', async () => {
     try {
+      if (!await savePreviewConfig()) return
       await API.preview.start()
       S.toast('预览实例启动请求已发出', 'ok')
-      await savePreviewConfig()
       void refreshStatus()
     } catch (error) {
       S.toast(`启动失败:${error instanceof Error ? error.message : String(error)}`, 'error')
@@ -2239,12 +2163,12 @@ function bindHarness(): void {
     void API.harness.restart().then(() => S.toast('已请求重启', 'ok'))
   })
   $id('btn-open-settings').addEventListener('click', () => {
-    void API.app.openSettingsFolder().then(() => S.toast('已打开 settings.yaml', 'ok')).catch((error: unknown) => {
+    void API.app.openSettingsFolder().then(() => S.toast('已打开 Harness 配置文件', 'ok')).catch((error: unknown) => {
       S.toast(`打开失败:${error instanceof Error ? error.message : String(error)}`, 'error')
     })
   })
   $id('btn-open-webui').addEventListener('click', () => void API.harness.openWebUi())
-  // 数据目录与日志导出:不依赖 harness。「打开 settings.yaml」走 harness RPC,harness 挂掉时
+  // 数据目录与日志导出不依赖 harness。「打开配置文件」走 harness RPC，harness 挂掉时
   // 必然失败,而那正是最需要看日志的时刻,所以这两个入口独立存在。
   $id('btn-open-data').addEventListener('click', () => {
     void API.app.openDataFolder().then((result) => {
@@ -2331,7 +2255,7 @@ function bindRemote(): void {
       }
     }
     await API.remote.setConfig({ bindHost })
-    renderRemoteBindStatus(bindHost)
+    await renderRemoteBindStatus(bindHost)
     S.toast(bindHost === '0.0.0.0' ? '已改为监听全部网卡' : `已改为仅监听 ${bindHost}`, 'ok')
   })
   $id('btn-remote-pause').addEventListener('click', async () => {
@@ -2760,12 +2684,11 @@ function bindScreensaver(): void {
 }
 
 function bindHarnessConfig(): void {
-  select('cfg-mode').addEventListener('change', () => void saveHarnessConfig())
-  for (const id of ['cfg-url', 'cfg-port', 'cfg-command', 'cfg-dshhome']) {
+  for (const id of ['cfg-command', 'cfg-dshhome', 'cfg-cwd']) {
     input(id).addEventListener('change', () => void saveHarnessConfig())
   }
 
-  // 命令模板:官方最新 / 官方指定版本 / 本机仓库,填入命令框。
+  // 命令模板:锁定的官方版本 / 本机仓库,填入命令框。
   initCommandTemplate('cfg-command-preset', 'cfg-command')
   initCommandTemplate('pv-command-preset', 'pv-command')
 
@@ -2862,7 +2785,7 @@ async function refreshOnboarding(): Promise<void> {
   panel.classList.remove('hidden')
   try {
     const status = await API.harness.getStatus()
-    const ready = status.state === 'running' || status.state === 'external'
+    const ready = status.state === 'running'
     const statusEl = $id('ob-harness-status')
     const numEl = $id('ob-num-harness')
     if (ready) {
@@ -2914,7 +2837,6 @@ function init(): void {
   setInterval(() => void refreshStatusBar(), 10_000)
   void refreshOnboarding()
   setInterval(() => void refreshOnboarding(), 10_000)
-  void loadModels()
   void loadAppearance()
   initPet()
 }

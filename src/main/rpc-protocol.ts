@@ -1,71 +1,60 @@
-/**
- * DeepSeek Harness RPC 协议适配层(纯函数,无 Electron/harness 依赖,可独立单测)。
- *
- * 输入(协议, 方法名, 参数),输出 wire 端点名与 wire 载荷。把协议经验值集中于此,
- * 便于录制回放测试覆盖;官方发版变更协议时只需改这一处。
- */
+/** 固定到 0.3.0-rc.4 的 Typert 参数名。点号只用于桌面端调用，线上始终是斜杠。 */
+import { randomUUID } from 'node:crypto'
 
-/** 端点命名协议(与 HarnessManager 共享:多个 client 实例必须同一协议)。 */
-export type RpcProtocol = 'slash' | 'dot' | null
+export const HARNESS_VERSION = '0.3.0-rc.4'
+export const HARNESS_COMMAND = `npx --yes @deepseek-ai/dsh@${HARNESS_VERSION} web --port 0 --no-open`
 
-/** typert 参数壳类型。 */
-export type WireEnvelope = '_request' | 'request' | 'spread' | 'nsRequest'
-
-/** 官方 0.1.2-rc.1+ 各方法的 typert 参数壳(按 wire 方法名;缺省 _request)。 */
-export const SLASH_ENVELOPE: Record<string, WireEnvelope> = {
-  'session/modelCatalog': 'spread',
-  'llm/listProviders': 'spread',
-  'llm/listConfigurableProviders': 'spread',
-  'llm/discoverModels': 'nsRequest',
-  'session/create': 'request',
-  'session/rename': 'request',
-  'session/selectModel': 'request',
-  'session/page': 'request',
-  'session/prompt': 'request',
-  'session/updateQueue': 'request',
-  'session/cancel': 'request',
-  'workspace/create': 'request',
-  'workspace/rename': 'request',
-  'workspace/delete': 'request',
-  'workspace/archiveSession': 'request',
-  'settings/describe': 'spread',
-  'settings/update': 'spread',
-  'settings/mutate': 'spread',
-  'settings/replace': 'spread',
-  'credentials/set': 'spread',
-  'credentials/describe': 'spread',
-  'credentials/unset': 'spread',
-  // 目录类方法:官方 UI 实测均为展开参数(spread),旧版点端点默认 _request 不适用。
-  'agentPresets/list': 'spread',
-  'dynamicCordisRunner/inventory': 'spread',
-  'dynamicCordisRunner/syncInspectManifest': 'spread',
-  'commands/list': 'spread',
-  'subagents/list': 'spread',
-  'skills/list': 'request',
-}
-
-/**
- * 把调用端点名映射到当前协议的 wire 形式(路径与 body.method 都用它)。
- * 官方 0.1.2-rc.1+ 用斜杠(`session/list`),旧版/自建 fork 用点(`session.list`)。
- */
-export function toWireMethod(protocol: RpcProtocol, method: string): string {
-  return protocol === 'dot' ? method : method.replace('.', '/')
-}
-
-/**
- * 按协议与目标方法包装调用 payload。
- * 官方 0.1.2-rc.1+ 的 typert 签名因方法而异:会话/设置类多为 `request`,
- * 列表类为 `_request`,llm/模型目录类直接展开参数。
- */
-export function toWirePayload(protocol: RpcProtocol, method: string, payload: unknown): unknown {
-  if (protocol !== 'slash') return payload
-  const envelope = SLASH_ENVELOPE[method] ?? '_request'
-  if (envelope === 'nsRequest') {
-    const record = (payload ?? {}) as Record<string, unknown>
-    const { settingsNs, ...rest } = record
-    return { args: { settingsNs: settingsNs ?? 'llm-pi-ai', request: rest } }
+export function toWireMethod(method: string): string {
+  const name = method.replace('.', '/')
+  switch (name) {
+    case 'session/history': return 'session/events'
+    case 'llm/models':
+    case 'session/models':
+    case 'session/modelCatalog':
+    case 'host/describe': return 'models/catalog'
+    case 'llm/providers': return 'llm/listConfigurableProviders'
+    default: return name
   }
-  if (envelope === 'spread') return { args: (payload ?? {}) as object }
-  if (envelope === 'request') return { args: { request: payload } }
-  return { args: { _request: payload } }
+}
+
+/** session/list 的参数名确实带下划线。其他方法按生成的 Remote 签名传参。 */
+export function toWirePayload(method: string, payload: unknown = {}): { args: Record<string, unknown> } {
+  const params = (payload ?? {}) as Record<string, unknown>
+  switch (method) {
+    case 'session/list':
+      return { args: { _request: params } }
+    case 'session/control':
+    case 'workspace/follow':
+    case 'workspace/initializeDefault':
+    case 'models/catalog':
+    case 'settings/describe':
+    case 'llm/listProviders':
+    case 'llm/listConfigurableProviders':
+      return { args: {} }
+    case 'session/prompt': {
+      const { requestId } = params
+      return { args: { request: {
+        mode: 'queue',
+        ...params,
+        requestId: typeof requestId === 'string' && requestId !== '' ? requestId : randomUUID(),
+      } } }
+    }
+    case 'session/events':
+    case 'session/page':
+    case 'session/follow':
+    case 'session/observeEvent': {
+      const { sessionId, ...rest } = params
+      const address = rest.address ?? { kind: 'session', sessionId }
+      return { args: { request: { ...rest, address } } }
+    }
+    case 'credentials/describe':
+      return { args: { refs: params.refs ?? [] } }
+    case 'llm/discoverModels': {
+      const { settingsNs = 'llm-pi-ai', ...request } = params
+      return { args: { settingsNs, request } }
+    }
+    default:
+      if (/^(session|workspace|skills)\//.test(method)) return { args: { request: params } }
+      return { args: params }
+  }
 }

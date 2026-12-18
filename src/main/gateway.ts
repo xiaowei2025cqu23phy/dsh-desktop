@@ -22,25 +22,25 @@ import type { EventHub } from './event-hub'
 import type { HarnessManager } from './harness'
 import { parseSchedDelay } from './qq-commands'
 import type { RemoteCommandProcessor } from './remote-commands'
-import { dshHomeOf, unarchiveInRegistry } from './workspace-registry'
+import { isRecord } from './remote-util'
 import { generateSelfSignedCert, certFingerprint, certCoversHosts } from './tls-cert'
 import { isPathAllowed, isSameOrUnder, normPath } from './path-policy'
 
 /** 远程访问配置:直接复用 ConfigStore 的完整结构(监听地址/暂停/黑名单等)。 */
 export type RemoteConfig = ReturnType<ConfigStore['get']>['remote']
 
-/** 手机端允许调用的 RPC 白名单(纵深防御:token 之外的访问边界)。
- *  文件侧仅放行只读浏览预览(工作区门禁在 web/host 已设);写入类
- *  (编辑/上传/重命名/解压)不在远程白名单,保持手机端只读。 */
+/** 手机端只放行会话、工作区和模型目录。设置、凭据和 $events/result 不开放透传。 */
 const ALLOWED_METHODS = new Set([
   'session.list',
   'session.history',
+  'session.events',
   'session.attachment',
   'session.create',
   'session.prompt',
   'session.cancel',
   'session.rename',
   'session.selectModel',
+  'models.catalog',
   'session.models',
   'workspace.list',
   'workspace.create',
@@ -50,19 +50,7 @@ const ALLOWED_METHODS = new Set([
   'llm.models',
   'llm.providers',
   'host.describe',
-  'host.listEntries',
-  'host.readTextFile',
-  'host.readPdfFile',
-  'host.readMediaFile',
-  'host.readFileRange',
-  'host.listZipEntries',
-  'host.readZipEntry',
-  'host.listTarEntries',
-  'host.readTarEntry',
 ])
-
-/** 容易超时的操作放宽超时。 */
-const SLOW_METHODS = new Set(['session.prompt', 'session.history', 'session.list'])
 
 interface RpcBody {
   method?: unknown
@@ -591,7 +579,7 @@ export class RemoteGateway {
         return
       }
       if (req.method === 'POST' && path === '/api/respond') {
-        // 审批/提问应答:转发到 harness 的 /api/respond(带 token 认证)。
+        // 审批/提问应答:关联到当前 $events 连接。
         await this.handleRespond(url, req, res)
         return
       }
@@ -755,35 +743,6 @@ export class RemoteGateway {
     this.disconnectDeviceSse(id)
   }
 
-  /**
-   * 恢复(取消归档)一个会话:从 harness 工作区注册表的 archivedSessionIds 移除
-   * (harness 只提供 archiveSession,没有 unarchive RPC,见 workspace-registry.ts)。
-   * 注册表内存态在 harness 进程内:连接的是本应用托管的实例且当前无运行中会话时,
-   * 自动重启一次让列表立即生效;外部托管实例则提示重启后生效。
-   */
-  private async unarchiveSession(sessionId: string): Promise<{ note: string }> {
-    const home = dshHomeOf(this.config.get().harness.dshHome)
-    unarchiveInRegistry(home, sessionId)
-    const status = this.harness.status()
-    if (status.state === 'running' || status.state === 'starting') {
-      // 本应用托管的实例:空闲(无运行中会话)时重启一次,让注册表内存态生效。
-      try {
-        const current = await this.harness.client().rpc<{ items: Array<{ running?: boolean }> }>('session.list', {}, 15000)
-        const busy = (current.items ?? []).some((s) => s.running === true)
-        if (!busy) {
-          setTimeout(() => {
-            void this.harness.restart().catch(() => { /* 重启失败会在服务状态里体现 */ })
-          }, 600)
-          return { note: '会话已恢复,正在刷新服务…' }
-        }
-      } catch {
-        /* 查询失败按有任务处理,不冒险重启。 */
-      }
-      return { note: '会话已恢复(有任务运行中,将在服务空闲重启后生效)' }
-    }
-    return { note: '会话已恢复(当前服务由外部进程托管,重启电脑或服务后彻底生效)' }
-  }
-
   private serveStatic(path: string, res: ServerResponse): void {
     const name = path === '/' ? 'index.html' : path.slice(1)
     const file = join(this.remoteDir, name)
@@ -882,24 +841,7 @@ export class RemoteGateway {
         return
       }
     }
-    // 恢复归档会话:harness 无 unarchive RPC,由本机落盘注册表实现(见 unarchiveSession)。
-    if (body.method === 'workspace.unarchiveSession') {
-      const payload = body.payload as { sessionId?: unknown }
-      if (typeof payload?.sessionId !== 'string' || !/^session-/.test(payload.sessionId)) {
-        this.json(res, 400, { error: 'sessionId required (session-xxxx)' })
-        return
-      }
-      try {
-        const value = await this.unarchiveSession(payload.sessionId)
-        this.config.appendAudit({ time: Date.now(), type: 'remote.rpc', detail: `恢复归档会话:${payload.sessionId}` })
-        this.json(res, 200, { ok: true, value })
-      } catch (error) {
-        this.config.appendAudit({ time: Date.now(), type: 'remote.rpc-fail', detail: `workspace.unarchiveSession: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) })
-        this.json(res, 200, { ok: false, error: { code: 'unarchive_failed', message: error instanceof Error ? error.message : String(error) } })
-      }
-      return
-    }
-    const timeoutMs = SLOW_METHODS.has(body.method) ? 120000 : 30000
+    const timeoutMs = body.method === 'session.prompt' ? 120_000 : undefined
     try {
       const value = await this.harness.client().rpc(body.method, body.payload, timeoutMs)
       this.json(res, 200, { ok: true, value })
@@ -953,7 +895,7 @@ export class RemoteGateway {
     }
   }
 
-  /** 审批/提问应答端点:把 client-response 原样转发给 harness /api/respond。 */
+  /** 审批/提问应答端点:用本进程的 $events 连接回传结果。 */
   private async handleRespond(url: URL, req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!this.authorized(url, req)) {
       this.json(res, 401, { error: 'unauthorized' })
@@ -976,20 +918,14 @@ export class RemoteGateway {
       this.json(res, 400, { error: 'invalid json' })
       return
     }
-    const record = parsed as { type?: unknown; rpcId?: unknown; result?: unknown }
-    if (record.type !== 'client-response' || typeof record.rpcId !== 'string' || record.result === undefined) {
+    if (!isRecord(parsed) || parsed.type !== 'client-response' || typeof parsed.rpcId !== 'string' ||
+        !isRecord(parsed.result) || parsed.result.ok !== true) {
       this.json(res, 400, { error: 'client-response with rpcId and result required' })
       return
     }
     try {
-      const response = await fetch(`${this.harness.baseUrl()}/api/respond`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(parsed),
-        signal: AbortSignal.timeout(15000),
-      })
-      const text = await response.text()
-      this.json(res, response.status, text === '' ? {} : JSON.parse(text))
+      const receipt = await this.harness.client().respond(parsed.rpcId, { ok: true, value: parsed.result.value })
+      this.json(res, 200, receipt)
     } catch (error) {
       this.json(res, 502, { error: error instanceof Error ? error.message : String(error) })
     }
@@ -1251,7 +1187,7 @@ export class RemoteGateway {
 
   /** 工作区健康报告(桌面端与 PWA 共用)。 */
   async healthReport(): Promise<Array<{ workspaceId: string | null; title: string; path: string; exists: boolean; readable: boolean; writable: boolean; freeBytes: number | null; sessions: number | null }>> {
-    const workspaces = await this.harness.client().rpc<{ items: Array<{ workspaceId?: string; title?: string; path?: string; sessions?: unknown[] }> }>('workspace.list', {}, 20000)
+    const workspaces = await this.harness.client().rpc<{ items: Array<{ workspaceId?: string; title?: string; path?: string; sessionIds?: string[] }> }>('workspace.list', {}, 20000)
     return (workspaces.items ?? []).map((workspace) => {
       const path = workspace.path ?? ''
       let exists = false
@@ -1271,7 +1207,7 @@ export class RemoteGateway {
       } catch {
         // 权限或磁盘信息不可用时保留明确的 false/null 状态。
       }
-      return { workspaceId: workspace.workspaceId ?? null, title: workspace.title ?? path, path, exists, readable, writable, freeBytes, sessions: Array.isArray(workspace.sessions) ? workspace.sessions.length : null }
+      return { workspaceId: workspace.workspaceId ?? null, title: workspace.title ?? path, path, exists, readable, writable, freeBytes, sessions: workspace.sessionIds?.length ?? null }
     })
   }
 

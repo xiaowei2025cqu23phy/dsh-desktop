@@ -56,16 +56,16 @@ harness 是个很能干的 agent 运行时,但它长在浏览器标签页里:你
 
 安装版卸载时保留用户配置与壁纸(不会删除 `%APPDATA%` 数据);如需彻底清理请手动删除 `%APPDATA%/DeepSeek Harness Desktop`。
 
-> 系统要求:**Windows x64**、**Node.js ≥ 22.13**(建议 24 LTS)。
+> 系统要求为 **Windows x64**。固定的 harness 版本声明支持 Node.js `^24.22.3 || >=26.13.1`。
 > 打包版自带 Electron 运行时,数据库用其内置的 `node:sqlite`,不需要额外装数据库。系统 Node 只在两种情况下用到:源码构建/跑测试,以及用 `npx` 托管拉起 harness。
-> 提示:先运行 `npx @deepseek-ai/dsh web` 并配置好模型密钥,再打开桌面端,体验最佳。
+> 首次运行时，在内嵌 Web UI 的设置中配置模型密钥即可。
 
 ### 🆕 新手部署三步走(给第一次装的朋友)
 
 安装包不包含智能体运行时与任何配置/密钥(隐私设计),新电脑只需三步:
 
 1. **装 Node.js(LTS)**
-   - 打开 https://nodejs.org/zh-cn/download ,下载 Windows Installer(.msi,LTS 版 22 或 24),一路「下一步」;
+   - 打开 https://nodejs.org/zh-cn/download ,下载 Windows Installer(.msi,符合上述版本要求),一路「下一步」;
    - 或 PowerShell 执行 `winget install OpenJS.NodeJS.LTS`;
    - 装完重开终端,`node -v` 能看到版本号即成功;
    - 国内网络慢可先执行 `npm config set registry https://registry.npmmirror.com`;
@@ -80,7 +80,7 @@ harness 是个很能干的 agent 运行时,但它长在浏览器标签页里:你
 
 ## ✨ 功能亮点
 
-- **内嵌 Web UI**:原生控制条 + 内嵌完整 harness Web UI(会话、工具、插件全功能)。**官方 / 本地魔改双实例自由嵌入**:内置页面与顶栏 🧪 按钮可在「官方版(npx 发布)」与「本地自建 fork 版」之间切换,各自独立端口/DSH_HOME/凭据;实例来源与能力**自动探测**——只装官方 dsh 的用户功能完整可用,魔改增强(侧边栏文件浏览、文本/图片预览等)探测到才显示,官方实例上不会出现不可用的入口。
+- **内嵌 Web UI** 提供会话、工具和插件。顶栏 🧪 按钮可以切换到独立托管的预览实例。两个实例分别从自己的启动输出取得地址和登录令牌，默认使用不同的 `DSH_HOME`。
 - **屏保(可替换系统屏保)**:空闲 N 分钟自动全屏显示壁纸与时钟,点击/按键/滚轮/触摸立即退出(鼠标移动**不**退出,避免轻微抖动就闪退);**纯展示,不跑 agent 任务**,不消耗 token 与 CPU;可注册为 Windows 系统屏保,注册前自动备份原设置、取消时恢复。
 - **手机 PWA 遥控**:扫码配对(自动填地址+令牌),手机上发任务、看流式进展、停止任务;**审批/提问卡片一键应答**——agent 卡住等你批准时不再"失联"。可**添加到主屏幕**当 App 用。远程访问仅面向可信局域网,默认启用 2 小时自动关闭;**禁止使用内网穿透、端口转发或公网反向代理暴露 Harness**。**令牌即访问权**:有效令牌的手机/脚本首次连接即可用;因此**拿到令牌就等于拿到这台电脑的控制权**,真正的保护是「仅局域网可达 + 令牌保密」。控制权在桌面端:可一键暂停全部连接、对单个设备暂停/拉黑(被拉黑或已暂停的设备令牌正确也拒绝)、锁屏/睡眠自动暂停,并支持只监听当前局域网 IP(默认 0.0.0.0 全网卡,含 VPN/虚拟网卡)。
 - **PWA 离线外壳(可选 HTTPS)**:设置里可开启 HTTPS(自签证书,含本机全部局域网 IP)。手机信任一次证书后即可注册 Service Worker——应用壳可缓存、断网也能打开,并支持「添加到主屏幕」。明文 HTTP 下浏览器不允许注册 SW,此时 PWA 以普通标签页形态工作。
@@ -91,7 +91,7 @@ harness 是个很能干的 agent 运行时,但它长在浏览器标签页里:你
 - **默认对话模式**:机器人开启后,普通消息直接进入纯对话(不绑定工作区),无需任何指令前缀。
 - **各种模型选择**:快捷切换默认模型(DeepSeek 官方、OpenAI、Anthropic 及 37+ 目录 Provider),添加自定义 OpenAI 兼容网关(公司网关、Ollama 本地等),密钥安全写入 credentials 存储。
 - **三端独立壁纸 + 拼豆像素滤镜**:主窗口 / 手机 / 屏保各配一张,导入自己的图片一键拼豆化(本地处理,不碰版权);内置五套壁纸包(深空 / 拼豆 / 星野 / 几何 / 赛博)一键应用到三端。
-- **harness 托管**:自动探测已运行的 `dsh web`,没有则自动拉起(默认 `npx @deepseek-ai/dsh web`),崩溃自动重启。
+- **Harness 托管** 使用固定的 `@deepseek-ai/dsh@0.3.0-rc.4`，由系统分配端口，支持崩溃后自动重启。
 - **AI 活动中心与本地记忆**:统一查看远程任务状态、来源和工作区;按工作区保存本地项目记忆(简介/约定/常用命令/笔记),可从 README 与 package.json 一键生成草稿,默认关闭注入,仅在用户明确启用后加入匹配目录的任务上下文。
 - **可信审计与通知分级**:任务、审批、提问和记忆使用形成可导出、可清空的本地时间线;审批、问题、成功和失败通知可独立开关并支持勿扰时段。
 - **串行任务调度队列**:任务持久化入队,已有任务运行中时新任务自动排队;失败自动重试(指数退避 30s/60s,最多 2 次),应用重启后中断任务标记失败可手动重试;工作台「任务队列」面板支持取消与立即重试。
@@ -125,9 +125,7 @@ npm install
 npm start        # 构建并启动桌面端
 ```
 
-首次启动会自动探测 `http://127.0.0.1:3080`:已有 harness 则直接接入;没有则自动执行 `npx --yes @deepseek-ai/dsh web --port 3080` 拉起(需要 Node.js ≥ 22.13)。
-
-> 提示:先运行 `npx @deepseek-ai/dsh web` 并配置好模型密钥,再打开桌面端,体验最佳。
+首次启动默认执行 `npx --yes @deepseek-ai/dsh@0.3.0-rc.4 web --port 0 --no-open`。桌面端只连接本次进程在 stdout 报告的回环地址。
 
 ## 功能说明
 
@@ -135,7 +133,7 @@ npm start        # 构建并启动桌面端
 
 顶栏的「默认模型」下拉框列出当前已配置的全部 Provider 与模型:
 
-- 选择后通过 `session.selectModel` 写入,harness 会**同时持久化为新会话的默认模型**,热生效、无需重启。
+- 顶栏选择通过 `settings/replace` 写入新会话的默认模型。`session/selectModel` 只更改单个会话。
 - 「设置 → 添加自定义 Provider」可添加 OpenAI 兼容网关(预设:DeepSeek 官方 / OpenAI / Ollama 本地 / 自定义),支持「从网关拉取模型」自动发现模型列表;API Key 通过 `credentials.set` 安全写入,不会明文落盘到配置。
 - 更完整的模型管理(密钥配置、目录 Provider、推理参数)在嵌入式 Web UI 的「设置 → Models」页面。
 
@@ -158,9 +156,7 @@ npm start        # 构建并启动桌面端
 
 ### Harness 服务
 
-- **auto(默认)**:先探测已运行实例(接入 3080 或自定义端口),没有则托管启动。
-- **external**:仅连接外部地址(如局域网内的另一台机器)。
-- **managed**:始终由桌面端托管启动,启动命令支持**模板一键选择**:官方最新版(`npx @deepseek-ai/dsh` 自动下载)、官方指定版本(如 `@deepseek-ai/dsh@0.1.1-rc.2`)、本机仓库脚本(浏览选择 `run-local.cmd`),也可手动输入自定义命令(如 `pnpm dsh web --port {port}`)。
+桌面端仅托管自己启动的实例。升级后会忽略旧配置的 `mode`、`port`、`url` 和 `launchToken`。你可以调整自动启动、工作目录、`DSH_HOME` 和退出行为。自定义启动脚本也需支持 `--port 0 --no-open` 并输出相同格式的登录 URL。
 
 ### 外观 · 壁纸
 
@@ -244,7 +240,7 @@ npm start        # 构建 + electron .
 
 npm test         # 离线测试套件(无需 harness):指令解析、RPC 协议、审批流、任务队列、SQLite、网关断开
 npm run lint     # ESLint(flat config,含类型感知规则)
-npm run smoke    # 冒烟测试:验证 RPC 客户端与模型目录(需 harness 运行中)
+npm run smoke    # 临时 DSH_HOME、真实 harness 和本地模拟模型
 
 npm run pack         # 打包安装版 + 免安装 zip 到 release/
 npm run pack:zip     # 只出免安装 zip
@@ -268,9 +264,10 @@ src/main/            主进程
   index.ts           入口(单实例锁、/s 屏保参数、事件桥、启动编排)
   config.ts          配置读写与老配置迁移(userData/config.json)
   ipc.ts             IPC 处理器注册
-  harness.ts         harness 进程托管(探测/接管/拉起/健康检查/崩溃重启)
+  harness.ts         进程托管、启动 URL 解析、就绪检查和崩溃重启
   client.ts          HTTP RPC 客户端(POST /api/<method> + mux 事件流)
-  rpc-protocol.ts    RPC 协议适配器(typert 斜杠 / 旧版点协议的能力表与参数壳)
+  rpc-protocol.ts    固定版本的方法及参数映射
+  remote-mux.ts      WebSocket 多路订阅和交互应答
   gateway.ts         局域网网关(Bearer token、设备暂停/拉黑、RPC 与文件白名单、SSE)
   tls-cert.ts        自签 X.509 证书生成(纯 node:crypto,供 PWA 离线外壳用)
   remote-commands.ts 远程指令处理器(QQ/TG/PWA 共用:任务、审批、提问、会话、定时)
@@ -282,13 +279,11 @@ src/main/            主进程
   models.ts          模型目录、默认模型切换、自定义 Provider 向导
   screensaver.ts      屏保(空闲检测、全屏窗口、系统屏保注册)
   appearance.ts      三端壁纸与拼豆滤镜
-  workspace-registry.ts  工作区注册表与路径白名单
   db.ts              SQLite 本地存储(活动/审计/任务队列,含旧 JSON 迁移)
   event-hub.ts       mux 事件广播
   notifications.ts   通知分级与勿扰时段
   updater.ts         版本检查
   diagnostics.ts     诊断信息收集
-  settings-heal.ts   harness 配置自愈(改写前自动备份)
   tray.ts / windows.ts  托盘与窗口管理
 src/preload.ts       预加载(IPC 桥,渲染进程不直接接触 Electron)
 src/renderer/        渲染进程(经典脚本,无打包器)
@@ -304,19 +299,10 @@ scripts/             构建、冒烟、端到端与离线测试脚本
 
 ### 与 harness 的通信协议
 
-桌面端直接实现 deepseek-harness 的 HTTP RPC 协议,并兼容两代 harness:
-
-- **官方 `@deepseek-ai/dsh` 0.1.2-rc.1+**(typert 斜杠协议):探测时自动协商协议与参数壳,支持浏览器 token 鉴权(`?token=` 换持久 cookie);模型目录走 `session/modelCatalog`、Provider 目录走 `llm/listProviders` / `llm/listConfigurableProviders`,自定义 Provider 写入走 `settings/update` + `settings/mutate` + `credentials/set`。
-- **旧版 / 自建 fork**(点协议):`llm.models`、`llm.providers`、`workspace.*`、`host.describe` 等方法自动回退兼容。
-- 一元调用:`POST /api/<method>`,body 为 `{type:'client-request', rpcId, method, payload}`,响应 `{type:'server-response', rpcId, result}`;回环地址免令牌。
-- 事件流:`GET /api/events.mux`(SSE / WebSocket 自动协商),推送 `session/event` 等帧,手机 PWA 与机器人通道据此实时渲染。
-- 会话历史回放(官方版无 `session.history`):先取 `session/list` 的 `projections.asOfSeq`,再调 `session/page` 拉取记录,过滤出 message 级事件回放给手机 / QQ / 屏保。
-- 关键方法:`session.list/create/prompt/cancel/rename/selectModel`、`session.modelCatalog`、`session.page`、`llm.listProviders/listConfigurableProviders/discoverModels`、`settings.update/mutate`、`credentials.set`、`workspace.create/rename/delete`。
-
-协议细节随 harness 演进可能变化;桌面端对参数壳(typert:`_request` / `request` / 平铺)按方法自适应,并在官方版缺失旧方法时提供降级或桥接(如 `workspace.list` 由会话 cwd 合成)。
+桌面端固定适配 `@deepseek-ai/dsh@0.3.0-rc.4`。登录令牌换取的 Cookie 用于 HTTP RPC 和 WebSocket 握手。历史使用 `session/events`，实时更新通过 `/api/remote.mux` 的 `session/follow` 订阅。具体参数、示例帧和隔离测试见 [Harness 0.3 契约](docs/HARNESS-0.3-CONTRACT.md)。
 
 > ⚠️ **本项目已冻结**:只做必要的正确性修复,不再跟随 harness 版本演进。
-> 实测适配的版本、超出边界时的降级行为、以及哪些上游变更会导致失效,见 **[兼容性与冻结说明](docs/COMPATIBILITY.md)**。
+> 旧版本的兼容性记录保存在 [兼容性与冻结说明](docs/COMPATIBILITY.md)。
 
 ## 已知限制
 
@@ -325,7 +311,6 @@ scripts/             构建、冒烟、端到端与离线测试脚本
 - 手机浏览器普遍禁用 iframe 内嵌 PDF 预览,手机端提供「新窗口打开 / 下载」两种方式查看 PDF。
 - 屏保为纯展示(壁纸 + 时钟),不承载交互;需要看 agent 在做什么请回到主窗口的 Web UI 或手机 PWA。
 - 系统屏保注册仅支持 Windows(注册表方案,注册前自动备份原设置,取消时恢复);macOS/Linux 可用内置空闲检测模式。
-- 事件流传输自动协商:旧版 harness 只接受 WebSocket(HTTP 返回 426),新版额外支持 SSE;两者都兼容。
 - 屏保窗口内禁用了系统休眠时的自动唤醒逻辑(跟随系统屏保行为)。
 
 ## 参考与致谢 / Acknowledgements

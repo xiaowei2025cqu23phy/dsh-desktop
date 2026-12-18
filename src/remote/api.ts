@@ -14,7 +14,7 @@ export const state = {
   token: '',
   connected: false,
   sessionId: null as string | null,
-  lastSeq: 0,
+  lastSeq: -1,
   msgLog: [] as Array<{ kind: string; text: string; images?: unknown[] }>,
   es: null as EventSource | null,
   workspaces: [] as Array<{ workspaceId: string; path: string; title?: string; sessions?: unknown[] }>,

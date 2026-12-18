@@ -17,10 +17,14 @@ if (token === '') {
   process.exit(2)
 }
 
+const headers = {
+  'content-type': 'application/json', authorization: `Bearer ${token}`, 'x-dsh-device': 'desktop-remote-test',
+}
+
 function rpc(method, payload) {
   return fetch(`${base}/api/rpc`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    headers,
     body: JSON.stringify({ method, payload: payload ?? {} }),
   }).then((res) => res.json())
 }
@@ -37,7 +41,7 @@ async function main() {
   const unauthorized = await fetch(`${base}/api/rpc`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ method: 'host.describe', payload: {} }),
+    body: JSON.stringify({ method: 'models.catalog', payload: {} }),
   })
   console.log('3) 无 token 状态 ->', unauthorized.status, '(期望 401)')
 
@@ -46,8 +50,8 @@ async function main() {
   console.log('4) 白名单外 settings.describe ->', denied.error ?? denied, '(期望 method not allowed)')
 
   // 4. 合法 RPC
-  const host = await rpc('host.describe', {})
-  console.log('5) host.describe ->', host.ok ? `ok, cwd=${host.value.cwd}` : JSON.stringify(host.error))
+  const catalog = await rpc('models.catalog', {})
+  console.log('5) models.catalog ->', catalog.ok ? `${catalog.value.groups.length} 个模型组` : JSON.stringify(catalog.error))
 
   const wsList = await rpc('workspace.list', {})
   console.log('6) workspace.list ->', wsList.ok ? `${wsList.value.items.length} 个工作区` : JSON.stringify(wsList.error))
@@ -58,14 +62,18 @@ async function main() {
   // 5. 事件流(手动 SSE)
   console.log('8) 事件流订阅中(25 秒)…')
   let frames = 0
-  let types = new Set()
-  let closed = false
+  const types = new Set()
+  const issued = await fetch(`${base}/api/events/ticket`, { method: 'POST', headers, body: '{}' })
+  if (!issued.ok) throw new Error(`事件票据 HTTP ${issued.status}`)
+  const { ticket } = await issued.json()
+  const controller = new AbortController()
+  const response = await fetch(`${base}/api/events?ticket=${encodeURIComponent(ticket)}`, { signal: controller.signal })
+  if (!response.ok) throw new Error(`事件流 HTTP ${response.status}`)
   const esPromise = (async () => {
-    const response = await fetch(`${base}/api/events?token=${encodeURIComponent(token)}`)
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
-    while (!closed) {
+    while (!controller.signal.aborted) {
       const { done, value } = await reader.read()
       if (done) break
       buffer += decoder.decode(value, { stream: true })
@@ -82,7 +90,9 @@ async function main() {
         } catch { /* 忽略 */ }
       }
     }
-  })().catch((e) => console.log('   SSE 错误:', e.message))
+  })().catch((e) => {
+    if (!controller.signal.aborted) console.log('   SSE 错误:', e.message)
+  })
 
   // 6. 创建会话并发送提示(真实任务)
   console.log('9) 创建任务会话…')
@@ -98,9 +108,9 @@ async function main() {
   }
 
   await new Promise((resolve) => setTimeout(resolve, 25000))
-  closed = true
+  controller.abort()
   await esPromise
-  console.log('10) 事件流收到帧数:', frames, '事件类型:', [...types].slice(0, 10).join(','))
+  console.log('10) 事件流收到帧数:', frames, '事件类型:', [...types].join(','))
 
   if (created.ok) {
     const canceled = await rpc('session.cancel', { sessionId: created.value.sessionId })

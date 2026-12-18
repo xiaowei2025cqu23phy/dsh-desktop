@@ -25,7 +25,6 @@ import { UpdateChecker } from './updater'
 import { AppTray } from './tray'
 import { registerIpc } from './ipc'
 import { createMainWindow } from './windows'
-import { healProviderSettings, settingsPath } from './settings-heal'
 
 // 开发模式(未打包,electron .)使用独立 userData:避免与打包版共享 config.json、
 // 单实例锁与日志,防止「开发实例把正式版顶掉 / 正式版被开发实例占锁」这类互踢。
@@ -205,9 +204,7 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     const config = new ConfigStore()
-    // 启动即补全模型 provider 缺省配置(只补缺失,不覆盖显式值),避免手动修配置。
-    const heal = healProviderSettings(settingsPath(config.get().harness.dshHome))
-    for (const message of heal.messages) console.log('[settings-heal]', message)
+    // rc.4 自行迁移旧设置。桌面端只通过 settings 和 credentials RPC 修改配置。
     harness = new HarnessManager(config.get().harness)
     // 预览实例(实验版 harness):独立端口/DSH_HOME,改动 UI 或引擎时先预览再切主实例。
     previewHarness = new HarnessManager(previewHarnessConfig(config.get().preview))
@@ -222,7 +219,7 @@ if (!gotLock) {
     const commands = new RemoteCommandProcessor(harness, config)
     let telegramBot: TelegramBotAdapter | null = null
     let qqBot: QQBotAdapter | null = null
-    // 审批/提问等交互帧转发给命令核心(应答走 /api/respond,与 PWA 同一路径)。
+    // 审批/提问等交互帧转发给命令核心，应答由同一连接的 $events/result 关联。
     events.subscribe((frame) => {
       commands.handleInteractionFrame(frame)
       // 会话事件到达 → 用量统计必然变化,丢掉缓存的报表。否则用户刚跑完一轮,
@@ -272,7 +269,34 @@ if (!gotLock) {
     registerIpc({ config, harness, preview: previewHarness, models, screensaver, appearance, gateway, qqBot, telegramBot, updater, commands,
       diagnostics: () => collectDiagnostics({ config, harness, gateway, qqBot, telegramBot }) })
 
-    if (isScreensaverLaunch()) {
+    const screensaverOnly = isScreensaverLaunch()
+    let quitCleanupDone = false
+    app.on('before-quit', (event) => {
+      if (quitCleanupDone) return
+      event.preventDefault()
+      if (quitting) return
+      quitting = true
+      void (async () => {
+        gateway.stop()
+        screensaver.dispose()
+        tray?.dispose()
+        await Promise.all([
+          screensaverOnly || config.get().harness.stopOnQuit ? harness.stop() : undefined,
+          config.get().preview.stopOnQuit ? previewHarness.stop() : undefined,
+        ])
+        events.dispose()
+        await qqBot?.stop()
+        telegramBot?.stop()
+        config.close()
+      })().catch((error) => {
+        console.error('[main] 退出清理失败', error)
+      }).finally(() => {
+        quitCleanupDone = true
+        app.quit()
+      })
+    })
+
+    if (screensaverOnly) {
       // 系统屏保模式:只启动屏保窗口,不创建主窗口与托盘。
       screensaver.start()
       await harness.start()
@@ -282,10 +306,6 @@ if (!gotLock) {
         console.error('[screensaver] 屏保模式启动失败:', error)
         app.quit()
       }
-      app.on('before-quit', () => {
-        harness.stop()
-        screensaver.dispose()
-      })
       return
     }
 
@@ -322,14 +342,10 @@ if (!gotLock) {
         mainWindow.focus()
       },
       openWebUi: () => {
-        void shell.openExternal(harness.baseUrl())
+        const url = harness.webUiUrl()
+        if (url) void shell.openExternal(url)
       },
-      quit: () => {
-        quitting = true
-        harness.stop()
-        previewHarness.stop()
-        app.quit()
-      },
+      quit: () => app.quit(),
     })
     tray.create()
 
@@ -376,27 +392,6 @@ if (!gotLock) {
         console.error('[queue] 队列重试执行失败:', error)
       })
     }, 30000)
-
-    let quitCleanupDone = false
-    app.on('before-quit', (event) => {
-      console.log('[main] before-quit')
-      if (quitCleanupDone) return
-      event.preventDefault()
-      quitting = true
-      void (async () => {
-        if (config.get().harness.stopOnQuit) await harness.stop()
-        if (config.get().preview.stopOnQuit) await previewHarness.stop()
-        screensaver.dispose()
-        tray?.dispose()
-        events.dispose()
-        gateway.stop()
-        config.close()
-        await qqBot?.stop()
-        telegramBot?.stop()
-        quitCleanupDone = true
-        app.quit()
-      })()
-    })
 
     // 窗口全关时保持托盘常驻(除非正在退出)。
     app.on('window-all-closed', () => {

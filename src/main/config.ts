@@ -8,15 +8,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, renam
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { LocalDb } from './db'
+import { managedCommand } from './harness'
+import { HARNESS_COMMAND } from './rpc-protocol'
 
 export interface HarnessConfig {
-  /** auto: 先探测已运行实例,没有则托管启动;external: 只连接外部地址;managed: 始终自己启动。 */
-  mode: 'auto' | 'external' | 'managed'
-  /** external 模式下的服务地址。 */
-  url: string
-  /** managed/auto 模式下监听的端口。 */
-  port: number
-  /** 托管启动命令模板,{port} 会被替换为实际端口。 */
+  /** 官方 CLI 或本地兼容脚本，端口由操作系统分配。 */
   command: string
   /** 应用启动时自动启动托管服务。 */
   autoStart: boolean
@@ -28,22 +24,12 @@ export interface HarnessConfig {
   dshHome: string | null
   /** 托管进程的工作目录(agent 无工作区任务的默认落点);空 = 主目录下的 dsh-workspace。 */
   cwd: string | null
-  /**
-   * 官方 0.1.2-rc.1+ 的 launch token:连接**外部已运行实例**时,该服务启动
-   * 输出里的 `?token=` 值(托管启动时桌面端自动捕获,留空即可)。
-   */
-  launchToken: string | null
 }
 
 /** 预览实例(实验版 harness):与主实例并存,独立端口/DSH_HOME,webview 可切换查看。 */
 export interface PreviewConfig {
   /** 启用预览实例(启动时自动拉起)。 */
   enabled: boolean
-  /** 外部地址(external/auto 模式下探测用)。 */
-  url: string
-  /** 预览实例端口。 */
-  port: number
-  /** 启动命令模板({port} 占位);默认与主实例相同,改成本地构建路径即预览实验版。 */
   command: string
   /** 独立 DSH_HOME(建议与主实例分开,会话互不污染)。 */
   dshHome: string | null
@@ -56,16 +42,12 @@ export interface PreviewConfig {
 /** 从预览配置派生 HarnessManager 需要的配置。 */
 export function previewHarnessConfig(p: PreviewConfig): HarnessConfig {
   return {
-    mode: 'auto',
-    url: p.url,
-    port: p.port,
     command: p.command,
     autoStart: p.enabled,
     restartOnCrash: p.restartOnCrash,
     stopOnQuit: p.stopOnQuit,
     dshHome: p.dshHome,
     cwd: p.cwd,
-    launchToken: null,
   }
 }
 
@@ -333,33 +315,17 @@ export interface AppConfig {
 
 const DEFAULTS: AppConfig = {
   harness: {
-    mode: 'auto',
-    url: 'http://127.0.0.1:3080',
-    port: 3080,
-    // ⚠ 必须**锁定具体版本**,不要用 @latest / @next 这类浮动标签。
-    // 2026-10-02 实测:两个标签同时漂到 0.2.0-rc.2,而 0.2.0 移除了 session/list
-    // ("method not allowed")、首页也改成 404 —— 本项目整套 RPC 建在 0.x 协议上,
-    // 直接不可用。更麻烦的是 npx 按「包名+标签」复用缓存槽位,漂移时会把已缓存的
-    // 0.1.7 原地顶掉,应用下次启动就无声连不上。
-    // 另一个已实测的坑:0.1.5-rc.3 的会话格式迁移包只到 v2→v3,读不了 v4 会话
-    // (表现为「最近若干会话在所有端都看不见」,发生在 harness 层)。
-    // 0.1.7-rc.2 是实测可用的最后一个版本:v4 会话能读、session/list 在、token 输出正常。
-    // 详见 docs/COMPATIBILITY.md。
-    command: 'npx --yes @deepseek-ai/dsh@0.1.7-rc.2 web --port {port} --no-open',
+    command: HARNESS_COMMAND,
     autoStart: true,
     restartOnCrash: true,
     stopOnQuit: true,
     dshHome: null,
     // 默认工作目录:独立目录,避免 agent 把产物写进应用安装目录或主目录。
     cwd: join(homedir(), 'dsh-workspace'),
-    launchToken: null,
   },
   preview: {
     enabled: false,
-    url: 'http://127.0.0.1:3081',
-    port: 3081,
-    // 同上:预览实例也用同一锁定版本,避免它与主实例写的会话互不可见。
-    command: 'npx --yes @deepseek-ai/dsh@0.1.7-rc.2 web --port {port} --no-open',
+    command: HARNESS_COMMAND,
     dshHome: join(homedir(), '.dsh-preview'),
     cwd: join(homedir(), 'dsh-preview-workspace'),
     restartOnCrash: true,
@@ -462,6 +428,7 @@ export class ConfigStore {
   constructor() {
     this.path = join(app.getPath('userData'), 'config.json')
     this.config = this.load()
+    this.migrateHarnessConfig()
     this.db = new LocalDb(app.getPath('userData'))
     // 登记为进程内当前实例(见上方 activeConfigStore 的说明)。入口现在会显式把
     // config 注入 EventHub,这条是给"只拿到 harness 的转发层"兜底用的;漏掉赋值会让
@@ -573,6 +540,19 @@ export class ConfigStore {
     return structuredClone(DEFAULTS)
   }
 
+  /** 老配置、备份恢复和导入使用同一迁移路径，不再持久化外部地址或令牌。 */
+  private migrateHarnessConfig(): void {
+    for (const section of ['harness', 'preview'] as const) {
+      if (typeof this.config[section] !== 'object' || this.config[section] === null || Array.isArray(this.config[section])) {
+        if (section === 'harness') this.config.harness = structuredClone(DEFAULTS.harness)
+        else this.config.preview = structuredClone(DEFAULTS.preview)
+      }
+      const config = this.config[section]
+      for (const key of ['mode', 'port', 'url', 'launchToken']) Reflect.deleteProperty(config, key)
+      config.command = managedCommand(typeof config.command === 'string' ? config.command : HARNESS_COMMAND)
+    }
+  }
+
   private merge<T>(base: T, patch: Partial<T>): T {
     const out: Record<string, unknown> = { ...(base as Record<string, unknown>) }
     for (const [key, value] of Object.entries(patch as Record<string, unknown>)) {
@@ -603,8 +583,6 @@ export class ConfigStore {
     safe.remote.token = ''
     safe.qq.appSecret = ''
     safe.telegram.token = ''
-    // harness.launchToken 同样是凭据(等价于本机 agent 控制权),导出时必须一并清空。
-    safe.harness.launchToken = null
     writeFileSync(target, JSON.stringify(safe, null, 2), 'utf8')
   }
 
@@ -632,14 +610,13 @@ export class ConfigStore {
       remoteToken: this.config.remote.token,
       qqSecret: this.config.qq.appSecret,
       telegramToken: this.config.telegram.token,
-      launchToken: this.config.harness.launchToken,
     }
     const next = this.merge(this.config, raw as Partial<AppConfig>)
     next.remote.token = currentSecrets.remoteToken
     next.qq.appSecret = currentSecrets.qqSecret
     next.telegram.token = currentSecrets.telegramToken
-    next.harness.launchToken = currentSecrets.launchToken
     this.config = next
+    this.migrateHarnessConfig()
     this.save()
     return this.config
   }
@@ -731,6 +708,7 @@ export class ConfigStore {
     } else {
       this.config[section] = this.merge(this.config[section], patch)
     }
+    if (section === 'harness' || section === 'preview') this.migrateHarnessConfig()
     this.save()
     return this.config[section]
   }

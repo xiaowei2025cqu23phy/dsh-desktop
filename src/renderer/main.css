@@ -86,8 +86,8 @@ body.has-wallpaper::before {
   white-space: nowrap;
 }
 .pill-idle { background: rgba(139, 148, 167, 0.15); color: var(--text-dim); }
-.pill-probing, .pill-starting, .pill-stopping { background: rgba(232, 179, 57, 0.15); color: var(--warn); }
-.pill-running, .pill-external { background: rgba(52, 201, 143, 0.15); color: var(--ok); }
+.pill-starting, .pill-stopping { background: rgba(232, 179, 57, 0.15); color: var(--warn); }
+.pill-running { background: rgba(52, 201, 143, 0.15); color: var(--ok); }
 .pill-error { background: rgba(239, 106, 106, 0.15); color: var(--err); }
 .pill-stopped { background: rgba(139, 148, 167, 0.15); color: var(--text-dim); }
 
