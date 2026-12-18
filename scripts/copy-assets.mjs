@@ -3,6 +3,7 @@
  * 把远程 PWA(html/css/js/manifest)复制到 dist/remote,并把应用图标复制到两处。
  */
 
+import { createHash } from 'node:crypto'
 import { execSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, readdirSync, statSync, writeFileSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -95,7 +96,14 @@ for (const name of readdirSync(remoteSourceDir)) {
   if (name.endsWith('.ts') || name === 'app.js') continue
   // Service Worker:注入构建版本,使缓存名随每次构建变化(否则手机端外壳永不更新)。
   if (name === 'sw.js') {
-    const cacheVersion = buildCommit === '' ? buildVersion : `${buildVersion}-${buildCommit}`
+    // 同一版本的本地构建也可能改动了界面。仅用公开资源的摘要来标记外壳。
+    const digest = createHash('sha256')
+    for (const file of ['index.html', 'app.css', 'manifest.webmanifest', 'sw.js']) {
+      digest.update(readFileSync(join(remoteSourceDir, file)))
+    }
+    digest.update(readFileSync(join(remoteTargetDir, 'app.js')))
+    digest.update(readFileSync(join(root, 'assets', 'icon.png')))
+    const cacheVersion = `${buildVersion}-${digest.digest('hex').slice(0, 12)}`
     const text = readFileSync(source, 'utf8')
     if (!text.includes('__DSH_CACHE_VERSION__')) {
       throw new Error('src/remote/sw.js 缺少 __DSH_CACHE_VERSION__ 占位符,缓存将无法随版本失效')

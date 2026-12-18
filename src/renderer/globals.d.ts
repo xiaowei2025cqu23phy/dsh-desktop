@@ -28,13 +28,6 @@ interface ScreensaverConfigView {
   idleMinutes: number
 }
 
-interface ServerRequestFrame {
-  type: 'server-request'
-  rpcId: string
-  method: string
-  payload: unknown
-}
-
 interface WallpaperSpecView {
   path: string | null
   position: { x: number; y: number }
@@ -121,49 +114,6 @@ interface BotPromptConfigView {
   chatPrompt: string
 }
 
-/** 单个预算周期(今日 / 本月)的判定结果。 */
-interface BudgetScopeStatusView {
-  limit: number
-  spent: number
-  ratio: number
-  warn: boolean
-  exceeded: boolean
-  /** 周期键(本地日期 YYYY-MM-DD / 本地月份 YYYY-MM)。 */
-  period: string
-}
-
-interface BudgetStatusView {
-  daily: BudgetScopeStatusView | null
-  monthly: BudgetScopeStatusView | null
-  exceeded: boolean
-  /** onExceed = block 且已超限:新的任务启动被拒绝。 */
-  blocked: boolean
-  /** 给用户的说明文本(未超限时为空)。 */
-  message: string
-}
-
-/** 会话停止结果:成功/失败都要回显。 */
-interface SessionStopResultView {
-  ok: boolean
-  message: string
-}
-
-interface UsageReportView {
-  todaySessions: number
-  totalSessions: number
-  todayTurns: number
-  totalTurns: number
-  todayLlmMs: number
-  totalLlmMs: number
-  tokens: { input: number; output: number; cache: number; total: number }
-  byModel: Array<{ provider: string; model: string; input: number; output: number; cache: number; calls: number }>
-  cost: { input: number; output: number; cache: number; total: number }
-  prices: { inputPerM: number; outputPerM: number; cachePerM: number; multiplier: number }
-  todayList: Array<{ title: string; turns: number }>
-  /** 预算判定(未设预算时为 null)。 */
-  budget: BudgetStatusView | null
-}
-
 interface DesktopApi {
   onDesktopPanel(open: (panel: string) => void): void
   bot: {
@@ -178,53 +128,6 @@ interface DesktopApi {
   usage: {
     getConfig(): Promise<{ multiplier: number; inputPricePerM: number; outputPricePerM: number; cachePricePerM: number; dailyBudget: number; monthlyBudget: number; onExceed: 'notify' | 'block' }>
     setConfig(patch: { multiplier?: number; dailyBudget?: number; monthlyBudget?: number; onExceed?: 'notify' | 'block' }): Promise<{ multiplier: number; inputPricePerM: number; outputPricePerM: number; cachePricePerM: number; dailyBudget: number; monthlyBudget: number; onExceed: 'notify' | 'block' }>
-    report(): Promise<UsageReportView | null>
-  }
-  interactions: {
-    list(): Promise<Array<{ kind: 'approval' | 'question'; sessionId: string; approvalId?: string; questionId?: string; options?: string[]; title: string; detail: string; createdAt: number }>>
-    respondApproval(sessionId: string, approvalId: string, outcome: 'allowed-once' | 'rejected'): Promise<string>
-    respondQuestion(sessionId: string, questionId: string, optionIndex: number): Promise<string>
-  }
-  tasks: {
-    history(): Promise<Array<{ id: string; description: string; sessionId: string | null; status: string; attempts: number; error?: string; createdAt: number; updatedAt: number }>>
-    /** 清空任务历史(config.taskHistory)。 */
-    clearHistory(): Promise<{ ok: boolean; removed: number }>
-  }
-  queue: {
-    list(): Promise<Array<{ id: string; description: string; sessionId: string | null; status: string; attempts: number; maxAttempts: number; nextAttemptAt: number | null; error?: string; workspace: string | null; source: string; createdAt: number; updatedAt: number }>>
-    cancel(id: string): Promise<string>
-    retry(id: string): Promise<string>
-    /** 删除终态队列条目;排队/运行中会失败并给出原因。 */
-    delete(id: string): Promise<{ ok: boolean; message?: string }>
-    clearFinished(): Promise<{ ok: boolean; removed: number }>
-  }
-  activity: {
-    list(): Promise<Array<{ id: string; type: string; source: string; workspace: string | null; sessionId: string | null; status: string; title: string; lastEvent: string; createdAt: number; updatedAt: number }>>
-    /** 停止该会话(session.cancel);返回结果供界面提示,失败不静默。 */
-    stop(sessionId: string): Promise<SessionStopResultView>
-    /** 停止当前所有运行中的会话。 */
-    stopAll(): Promise<SessionStopResultView>
-    /** 删除单条已结束的活动记录。 */
-    delete(id: string): Promise<{ ok: boolean }>
-    /** 清掉所有已结束的活动记录;运行中/等待中的保留。 */
-    clearFinished(): Promise<{ ok: boolean; removed: number }>
-  }
-  workspace: {
-    health(): Promise<Array<{ workspaceId: string | null; title: string; path: string; exists: boolean; readable: boolean; writable: boolean; freeBytes: number | null; sessions: number | null }>>
-    changes(path: string, diff?: boolean): Promise<{ path: string; status?: string; summary?: string; diff?: string; truncated?: boolean; unavailable?: boolean; message?: string }>
-    openFolder(path: string): Promise<string>
-  }
-  audit: {
-    list(): Promise<Array<{ id: string; time: number; type: string; sessionId?: string; activityId?: string; detail: string }>>
-    clear(): Promise<unknown>
-    export(): Promise<string | null>
-  }
-  memory: {
-    list(): Promise<Record<string, { enabled: boolean; summary: string; conventions: string; commands: string; notes: string; updatedAt: number }>>
-    get(path: string): Promise<{ enabled: boolean; summary: string; conventions: string; commands: string; notes: string; updatedAt: number }>
-    set(path: string, memory: { enabled: boolean; summary: string; conventions: string; commands: string; notes: string }): Promise<unknown>
-    clear(path: string): Promise<boolean>
-    suggest(path: string): Promise<{ summary: string; commands: string; conventions: string }>
   }
   config: {
     backup(): Promise<string>
@@ -241,7 +144,6 @@ interface DesktopApi {
     getConfig(): Promise<unknown>
     setConfig(patch: object): Promise<HarnessStatus>
     restart(): Promise<void>
-    stop(): Promise<void>
     getLogs(): Promise<string[]>
     openWebUi(): Promise<void>
   }
@@ -265,7 +167,6 @@ interface DesktopApi {
     state(): Promise<{ enabled: boolean; paused: boolean; bindHost: string; listenHost: string | null; lastError: string | null }>
     httpsCertInfo(): Promise<{ enabled: boolean; fingerprint: string | null; hosts: string[] }>
     pairUrl(): Promise<string>
-    qrDataUrl(): Promise<string | null>
     qrDataUrls(): Promise<Array<{ address: string; url: string; dataUrl: string | null }>>
     approvedDevices(): Promise<RemoteConfigView['approvedDevices']>
     revokeDevice(id: string): Promise<void>
@@ -278,12 +179,10 @@ interface DesktopApi {
   }
   dialog: {
     pickDirectories(): Promise<string[]>
-    pickFile(): Promise<string | null>
   }
   qq: {
     getConfig(): Promise<QQConfigView>
     setConfig(patch: object): Promise<QQConfigView>
-    status(): Promise<boolean>
     diag(): Promise<QQDiagView>
     onboardStart(): Promise<OnboardProgressView>
     onboardStatus(): Promise<OnboardProgressView | null>
@@ -292,7 +191,6 @@ interface DesktopApi {
   telegram: {
     getConfig(): Promise<TelegramConfigView>
     setConfig(patch: object): Promise<TelegramConfigView>
-    status(): Promise<boolean>
     diag(): Promise<TelegramDiagView>
     bindStart(): Promise<{ ok: boolean; message: string }>
     bindCancel(): Promise<{ ok: boolean; message: string }>
@@ -320,10 +218,6 @@ interface DesktopApi {
     openDataFolder(): Promise<{ opened: boolean; path: string; error: string }>
     exportLogs(): Promise<{ ok: boolean; target: string; copied: string[]; error?: string } | null>
   }
-  onboarding: {
-    get(): Promise<boolean>
-    complete(): Promise<boolean>
-  }
   updater: {
     getInfo(): Promise<{ current: string; latest: string | null; url: string | null; checkedAt: number; hasUpdate: boolean }>
     check(): Promise<{ current: string; latest: string | null; url: string | null; checkedAt: number; hasUpdate: boolean }>
@@ -331,15 +225,6 @@ interface DesktopApi {
     setConfig(patch: { autoCheck?: boolean }): Promise<{ autoCheck: boolean }>
     openRelease(): Promise<void>
   }
-}
-
-interface SharedHelpers {
-  escapeHtml(text: string): string
-  formatTime(date: Date): string
-  isRecord(value: unknown): value is Record<string, unknown>
-  textFromBlocks(blocks: unknown): string
-  extractAnyText(value: unknown, depth?: number): string
-  toast(message: string, kind?: 'info' | 'error' | 'ok'): void
 }
 
 /** Electron <webview> 元素的极简结构类型(渲染进程不引入 Electron 类型)。 */
@@ -356,7 +241,6 @@ interface WebviewElement extends HTMLElement {
 
 interface Window {
   dshDesktop: DesktopApi
-  DSHShared: SharedHelpers
   /** 屏保窗口专用最小桥(src/screensaver-preload.ts),仅屏保页可见。 */
   dshScreen: {
     wallpaper(): Promise<{ dataUrl: string | null; position?: { x: number; y: number } }>

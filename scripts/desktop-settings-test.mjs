@@ -17,7 +17,33 @@ const manifest = JSON.parse(content(join(source, 'package.json')))
 const client = content(join(source, 'client.js'))
 const html = content('src/renderer/index.html')
 const panels = [...html.matchAll(/data-desktop-panel="([a-z]+)"/g)].map(match => match[1])
-assert.equal(new Set(panels).size, 13)
+const expected = ['wallpaper', 'screensaver', 'notifications', 'usage', 'remote', 'qq', 'telegram',
+  'webhook', 'harness', 'backup', 'diagnostics', 'updates']
+assert.deepEqual(panels.sort(), [...expected].sort())
+assert.doesNotMatch(client, /'logs'|logs\.hint/)
+assert.doesNotMatch(html, /view-workbench|view-workspaces|nav-session|topbar-status|usage-report|activity-detail|onboarding/)
+assert.match(html, /data-desktop-panel="harness"[^]*?<details id="harness-logs">/)
+const renderer = content('src/renderer/main.ts')
+const ids = Array.from(html.matchAll(/\bid="([^"]+)"/g), match => match[1])
+assert.equal(ids.length, new Set(ids).size, '页面元素 id 不可重复')
+for (const match of renderer.matchAll(/(?:\$id|\binput|\bselect|document\.getElementById)\('([^']+)'\)/g)) {
+  assert.ok(ids.includes(match[1]), '缺少主窗口元素 ' + match[1])
+}
+// 主窗口和屏保共用少量通道。确保两侧成对收缩，避免遗留可调用的旧方法。
+const preload = content('src/preload.ts')
+const main = content('src/main/ipc.ts') + content('src/main/screensaver.ts')
+const invokes = [...(preload + content('src/screensaver-preload.ts')).matchAll(/ipcRenderer\.invoke\('([^']+)'/g)].map(m => m[1])
+const channels = [...main.matchAll(/ipcMain\.handle\('([^']+)'/g)].map(m => m[1])
+assert.deepEqual(channels.sort(), [...new Set(invokes)].sort())
+const declarations = content('src/renderer/globals.d.ts')
+for (const channel of channels) {
+  if (channel === 'screensaver:deactivate') continue // 屏保专用
+  const [key, method] = channel.split(':')
+  assert.ok(renderer.includes('API.' + key + '.' + method + '('), '未使用 IPC ' + channel)
+  assert.ok(declarations.includes('    ' + method + '('), '缺少类型声明 ' + channel)
+}
+assert.doesNotMatch(preload + declarations, /\b(interactions|activity|tasks|queue|audit|memory|workspace|onboarding):|usage:report/)
+console.log('✓ 主窗口直接显示会话，DOM、主窗口与屏保 IPC、桌面设置面板一致')
 assert.equal(manifest.engines.dsh, HARNESS_VERSION)
 assert.equal(manifest.dsh.client.platform, 'web')
 assert.ok(content(join(source, manifest.dsh.bundle.patch)).includes(manifest.name))
@@ -165,7 +191,7 @@ assert.equal(set(event, 'notifications', true).notifications, true)
 assert.equal(set(event, 'updates', false).updates, false)
 assert.equal(prefs.updater.autoCheck, false)
 assert.equal(prefs.screensaver.idleMinutes, 10)
-assert.throws(() => openPanel(event, 'constructor'))
+for (const key of ['constructor', 'logs', 'workbench', 'workspaces']) assert.throws(() => openPanel(event, key))
 assert.throws(() => read({ ...event, senderFrame: { ...guest.mainFrame } }))
 assert.throws(() => read({ ...event, sender: {} }))
 for (const url of [baseUrl + '.invalid/', 'http://127.0.0.1:42224/', 'https://example.org/', 'about:blank']) {
@@ -177,4 +203,4 @@ for (const url of [baseUrl + '.invalid/', 'http://127.0.0.1:42224/', 'https://ex
 guest.mainFrame.url = baseUrl + '/'
 state = 'stopped'
 assert.throws(() => read(event))
-console.log('✓ guest 沙箱、13 个面板、三个布尔值、来源/主帧/服务状态与参数校验')
+console.log('✓ guest 沙箱、12 个面板、三个布尔值、来源/主帧/服务状态与参数校验')

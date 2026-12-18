@@ -73,6 +73,14 @@ HTTP 200 也可能含 `result:{ok:false,error:{code,message,details}}`。例如�
 - 取消订阅发送 `{"type":"cancel","streamId":"s"}`。服务端终止为 `{"type":"end","streamId":"s"}` 或 `{"type":"error","streamId":"s","error":{"code":"…","message":"…","details":{}}}`。
 - `$events` 的 `waterfall` 携带 `event,eventId,agentId,request`。审批和提问分别为 `approval/request`、`user-questions/request`。用同一代 `clientId` 向 `POST /api/$events/result` 发送标准 RPC，`args` 为 `{clientId,eventId,outcome:{kind:"result",value}}`。审批值为 `"allowed-once"` 或 `"rejected"`，提问值为 `{answers:[{id,selected}]}`。
 
+## 手机网关
+
+手机使用桌面网关独立的 Bearer 令牌和设备标识。会话操作走 `POST /api/rpc`，导出和预设根目录分别使用 `POST /api/action` 的 `session.export` 与 `fs.list`。手机不会获得上游 Harness 的登录 Cookie。
+
+每次打开或重连先用 `POST /api/events/ticket` 换取一次性票，再读取 `GET /api/events?ticket=…` 的 SSE 数据流。网关每 15 秒发送一次注释心跳。手机在 45 秒未收到任何字节时重连，并用 `session.history` 补齐当前会话的最近记录。持久事件按 `seq` 去重，实时分片由最终消息校正。
+
+EventHub 在当前托管实例的内存中按 `rpcId` 保留未决审批和提问。仅新建的 SSE 订阅要求补发，机器人和通知订阅不会重复收到提醒。手机用 `POST /api/respond` 回答。解决、取消或实例关闭后移除记录。
+
 ## 复测
 
 安装仓库依赖后运行 `node scripts/harness-contract-test.mjs`。可设置 `DSH_DESKTOP_DSH_BIN` 指向该版本的 `lib/bin.js`。脚本优先复用本地安装，找不到时用锁定版本的 npx。追加 `--npx` 可强制验证默认启动路径。测试使用临时目录和本地模拟模型，覆盖交互应答、取消和重启后的会话恢复，退出时停止进程并清理数据。

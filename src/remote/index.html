@@ -2,297 +2,175 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-  <meta name="theme-color" content="#0b0e14" />
-  <link rel="manifest" href="./manifest.webmanifest" />
-  <link rel="icon" href="./icon.png" />
-  <link rel="apple-touch-icon" href="./icon.png" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#090d1e" />
+  <meta name="referrer" content="no-referrer" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>DeepSeek Harness</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icon.png" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
   <link rel="stylesheet" href="./app.css" />
+  <title>DSH Remote · 手机会话</title>
 </head>
 <body>
-  <div id="app">
-    <!-- 连接页 -->
-    <section id="view-connect" class="view">
-      <div class="connect-box">
-        <div class="logo">◈</div>
-        <h1>DeepSeek Harness</h1>
-        <p class="sub">手机遥控</p>
-        <div class="field">
-          <label>服务器地址</label>
-          <input id="conn-server" type="text" placeholder="http://192.168.1.5:3082" />
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-screen" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="3"/><path d="M12 17v4m-4 0h8"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="m11.5 11.5 9-9M17 6l3 3m-6 0 2 2"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12C7 3 17 3 22 12 17 21 7 21 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h4m0-3v.2M14 18v3h3m4 0h-.1"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 2 8 3v7q0 6-8 10-8-4-8-10V5ZM8.5 12l2.5 2.5 5-5"/></symbol>
+    <symbol id="i-add" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 7h3m4 0h11M3 17h11m4 0h3"/><circle cx="8" cy="7" r="2.5"/><circle cx="16" cy="17" r="2.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-5L4 8m0-5v5h5m-5 5a8 8 0 0 0 14 5l2-2m0 5v-5h-5"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M3 7q0-4 4-4h10q4 0 4 4v7q0 4-4 4h-7l-6 3v-4q-1-1-1-3Z"/><path d="M8 9h8m-8 4h5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2 7q0-3 3-3h5l3 3h6q3 0 3 3v7q0 3-3 3H5q-3 0-3-3ZM2 10h20"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="5" rx="1.5"/><path d="M4 9v9q0 2 2 2h12q2 0 2-2V9m-10 5h4"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3.6"/></symbol>
+    <symbol id="i-model" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7ZM3 7l9 5 9-5m-9 5v10"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M4 16q-1 0-1-2V6q0-3 3-3h8q2 0 2 1"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 13 5 5L20 6"/></symbol>
+    <symbol id="i-insert" viewBox="0 0 24 24"><path d="M20 5v6q0 3-3 3H4m5 5-5-5 5-5"/></symbol>
+  </svg>
+
+  <div class="sky" aria-hidden="true"><img id="wallpaper" hidden alt="" /></div>
+
+  <main id="view-connect">
+    <header class="brandbar">
+      <div class="brand"><span class="mark"></span>DSH Remote</div>
+      <button class="quiet" id="btn-scan"><svg aria-hidden="true"><use href="#i-qr"/></svg>扫码连接</button>
+    </header>
+    <div class="pair-wrap">
+      <div class="halo" aria-hidden="true"><span></span><i></i></div>
+      <h1>连接桌面端</h1>
+      <p class="subtitle">让手机和电脑连接同一 Wi-Fi</p>
+      <form id="connect-form" class="glass">
+        <label for="conn-server">电脑地址</label>
+        <div class="input-line">
+          <svg aria-hidden="true"><use href="#i-screen"/></svg>
+          <input id="conn-server" type="text" inputmode="url" placeholder="http://192.168.1.5:3082" autocomplete="off" autocapitalize="none" spellcheck="false" required />
         </div>
-        <div class="field">
-          <label>访问令牌</label>
-          <input id="conn-token" type="password" placeholder="扫码后自动填入" />
+        <label for="conn-token">访问令牌</label>
+        <div class="input-line">
+          <svg aria-hidden="true"><use href="#i-key"/></svg>
+          <input id="conn-token" type="password" placeholder="粘贴电脑端的令牌" autocomplete="off" autocapitalize="none" spellcheck="false" required />
+          <button type="button" class="icon-btn" id="btn-reveal" aria-label="显示令牌" aria-pressed="false"><svg aria-hidden="true"><use href="#i-eye"/></svg></button>
         </div>
-        <button id="btn-connect" class="btn btn-primary btn-block">连接</button>
-        <p id="conn-status" class="conn-status"></p>
-        <p class="hint">在电脑端「设置 → 远程访问」扫码即可自动填入地址与令牌<br />首次使用请开启电脑端远程访问并保持同一 WiFi</p>
+        <label class="check-line"><input id="remember" type="checkbox" checked />在此设备上记住连接</label>
+        <p id="conn-status" role="alert" hidden></p>
+        <button id="btn-connect" class="primary wide" type="submit"><span>连接</span><svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
+      </form>
+      <p class="safety"><svg aria-hidden="true"><use href="#i-shield"/></svg>仅在可信局域网内使用，请勿分享令牌</p>
+    </div>
+  </main>
+
+  <main id="view-main" hidden>
+    <section id="sessions" aria-label="会话列表">
+      <header class="brandbar">
+        <div class="brand"><span class="mark"></span>DSH Remote</div>
+        <button class="link-state" id="link-state" aria-live="polite">连接中</button>
+        <button class="icon-btn" id="btn-open-settings" aria-label="连接与外观"><svg aria-hidden="true"><use href="#i-settings"/></svg></button>
+      </header>
+      <div class="sessions-head">
+        <h1>会话</h1>
+        <button id="btn-refresh" class="icon-btn" aria-label="刷新会话"><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        <button id="btn-new-session" class="primary"><svg aria-hidden="true"><use href="#i-add"/></svg>新对话</button>
       </div>
+      <div class="input-line search">
+        <svg aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="session-search" type="search" aria-label="搜索会话或工作区" placeholder="搜索会话或工作区" autocomplete="off" enterkeyhint="search" />
+      </div>
+      <div id="workspace-list"></div>
     </section>
 
-    <!-- 主界面:聊天 -->
-    <section id="view-main" class="view hidden">
-      <header class="topbar">
-        <button id="btn-menu" class="btn btn-icon" title="侧边栏">☰</button>
-        <div class="chat-title-wrap">
-          <span id="chat-title" class="chat-title">DeepSeek Harness</span>
-          <span id="chat-status" class="chat-status">未连接</span>
+    <section id="conversation" aria-labelledby="chat-title">
+      <header class="chat-head">
+        <button id="btn-menu" class="icon-btn" aria-label="返回会话列表"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
+        <div class="chat-heading">
+          <h2 id="chat-title">DSH Remote</h2>
+          <button id="chat-status" class="link-state" aria-live="polite">连接中</button>
         </div>
-        <div class="topbar-right">
-          <span id="conn-dot" class="conn-dot" title="连接状态"></span>
-          <button id="btn-chat-model" class="btn btn-ghost hidden" title="切换会话模型">模型</button>
-          <button id="btn-chat-export" class="btn btn-ghost hidden" title="导出会话为 Markdown">📄</button>
-          <button id="btn-chat-stop" class="btn btn-ghost hidden">停止</button>
-        </div>
+        <button id="btn-more" class="icon-btn" aria-label="更多会话选项" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-more"/></svg></button>
       </header>
-      <div id="status-strip" class="status-strip">
-        <span id="ss-running" class="ss-chip" title="正在运行的任务/活动">▶ 0</span>
-        <span id="ss-tokens" class="ss-chip" title="今日 Token 用量">💰 0</span>
-      </div>
-      <!-- 待审批常驻提示条:审批可能属于别的会话,只弹 toast 会被错过,agent 会一直卡着等。 -->
-      <div id="pending-banner" class="pending-banner hidden"></div>
-      <main id="chat-stream" class="chat-stream">
-        <div id="chat-empty" class="chat-empty">
-          <div class="logo">◈</div>
-          <p>在侧边栏选择工作区与会话,或新建对话</p>
-          <button id="btn-empty-new" class="btn btn-primary">＋ 新对话</button>
+      <div id="chat-stream" tabindex="0" aria-label="聊天记录">
+        <div class="empty" id="chat-empty">
+          <div class="halo" aria-hidden="true"><span></span><i></i></div>
+          <h2>从一句话开始</h2>
+          <p>选择一个会话，或在工作区里新建对话。</p>
+          <button id="btn-empty-new" class="primary">新对话</button>
         </div>
-      </main>
-      <footer class="composer">
-        <textarea id="chat-input" rows="1" placeholder="输入消息,回车发送"></textarea>
-        <button id="btn-chat-steer" class="btn hidden" title="插入对话:打断当前等待,立即插入这条消息">↪ 插入</button>
-        <button id="btn-chat-send" class="btn btn-primary">发送</button>
-      </footer>
+        <div id="messages"></div>
+        <div id="interactions" aria-live="polite"></div>
+      </div>
+      <div id="composer-area">
+        <button id="btn-latest" class="glass icon-btn" aria-label="回到最新消息" hidden><svg aria-hidden="true"><use href="#i-down"/></svg></button>
+        <form id="composer" class="glass">
+          <textarea id="chat-input" rows="1" aria-label="消息" placeholder="发送消息…" enterkeyhint="enter"></textarea>
+          <div class="tools">
+            <button type="button" class="model" id="btn-chat-model" aria-haspopup="dialog" aria-label="切换模型">
+              <svg aria-hidden="true"><use href="#i-model"/></svg><span>选择模型</span><svg aria-hidden="true"><use href="#i-down"/></svg>
+            </button>
+            <button id="btn-chat-steer" type="button" hidden><svg aria-hidden="true"><use href="#i-insert"/></svg>插入</button>
+            <button id="btn-chat-stop" type="button" hidden aria-label="停止生成"><span></span></button>
+            <button class="primary icon-btn" id="btn-chat-send" type="submit" aria-label="发送"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+          </div>
+        </form>
+      </div>
     </section>
+  </main>
 
-    <!-- 侧边栏:工作区 + 会话 -->
-    <div id="sidebar-backdrop" class="backdrop hidden"></div>
-    <aside id="sidebar" class="sidebar hidden">
-      <div class="sidebar-head">
-        <div class="brand"><span class="logo-dot"></span><span>DeepSeek Harness</span></div>
-        <button id="btn-sidebar-close" class="btn btn-ghost">✕</button>
-      </div>
-      <div class="sidebar-actions">
-        <button id="btn-new-session" class="btn btn-primary btn-block">＋ 新对话</button>
-        <button id="btn-new-workspace" class="btn btn-block">＋ 新建工作区</button>
-        <div class="session-options">
-          <label>新会话权限
-            <select id="session-permission">
-              <option value="workspace-write" selected>工作区可写</option>
-              <option value="danger-full-access">完全访问</option>
-            </select>
-          </label>
-          <label>消息模式
-            <select id="session-send-mode">
-              <option value="queue" selected>排队</option>
-              <option value="steer">插入当前等待</option>
-            </select>
-          </label>
+  <dialog id="sheet" class="glass" aria-labelledby="sheet-title">
+    <header>
+      <h2 id="sheet-title"></h2>
+      <button class="icon-btn" id="btn-sheet-close" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+    </header>
+    <div class="sheet-body">
+      <section id="scan-panel" hidden>
+        <ol>
+          <li>在电脑端打开「设置 → 桌面端 → 手机访问 (PWA)」，启用局域网远程访问。</li>
+          <li>用手机相机扫描电脑上的二维码，在浏览器中打开链接即可连接。</li>
+        </ol>
+        <p class="muted">也可以将完整配对链接粘贴到「电脑地址」。</p>
+        <video id="scanner" playsinline muted hidden></video>
+        <button class="primary wide" id="btn-camera" hidden>打开相机扫描</button>
+      </section>
+      <section id="settings-panel" hidden>
+        <p class="eyebrow">当前连接</p>
+        <div class="row"><span id="set-server"></span><button id="btn-reconnect" class="quiet">重新连接</button></div>
+        <p class="eyebrow">渐变主题</p>
+        <div class="themes" role="group" aria-label="渐变主题">
+          <button data-theme="aurora">极光</button>
+          <button data-theme="tide">潮汐</button>
+          <button data-theme="dusk">晚霞</button>
         </div>
-      </div>
-      <div id="workspace-list" class="ws-list"><p class="empty">加载中…</p></div>
-      <nav class="sidebar-foot">
-        <button id="btn-open-task" class="btn">新任务</button>
-        <button id="btn-open-settings" class="btn">设置</button>
-        <button id="btn-disconnect" class="btn btn-danger">断开</button>
-      </nav>
-    </aside>
-
-    <!-- 新建工作区弹层(仅限预设根目录下) -->
-    <div id="view-newws" class="sheet hidden">
-      <header class="sheet-head">
-        <h2>新建工作区</h2>
-        <button id="btn-newws-close" class="btn btn-ghost">✕</button>
-      </header>
-      <div class="task-form">
-        <p class="conn-status" id="newws-status"></p>
-        <div id="newws-roots"></div>
-        <div class="field">
-          <label>新建文件夹(在预设根目录下)</label>
-          <div class="field-row">
-            <select id="newws-root"></select>
-            <input id="newws-name" type="text" placeholder="新文件夹名" />
-          </div>
-          <button id="btn-newws-create" class="btn btn-primary btn-block">创建并作为工作区</button>
+        <label class="check-line"><input id="opt-wallpaper" type="checkbox" />使用电脑上设置的手机壁纸</label>
+        <div class="settings-actions">
+          <button id="btn-disconnect" class="quiet">断开连接</button>
+          <button id="btn-forget" class="quiet danger">清除连接信息</button>
         </div>
-      </div>
+      </section>
+      <section id="new-panel" hidden>
+        <label for="newsess-workspace">工作区</label>
+        <select id="newsess-workspace"></select>
+        <p id="newsess-status" class="muted"></p>
+        <button class="wide primary" id="btn-newsess-create">开始对话<svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
+      </section>
+      <section id="model-list" hidden></section>
+      <section id="more-panel" hidden>
+        <button id="btn-chat-export"><svg aria-hidden="true"><use href="#i-download"/></svg>导出为 Markdown</button>
+        <button id="btn-archive"><svg aria-hidden="true"><use href="#i-archive"/></svg><span>归档会话</span></button>
+      </section>
     </div>
-
-    <!-- 新对话:先选工作区(与 harness Web 一致的工作区优先流程) -->
-    <div id="view-newsess" class="sheet hidden">
-      <header class="sheet-head">
-        <h2>新对话</h2>
-        <button id="btn-newsess-close" class="btn btn-ghost">✕</button>
-      </header>
-      <div class="task-form">
-        <p class="conn-status" id="newsess-status"></p>
-        <div class="field">
-          <label>工作区(项目目录)</label>
-          <select id="newsess-workspace"></select>
-        </div>
-        <button id="btn-newsess-create" class="btn btn-primary btn-block">在此新建对话</button>
-        <button id="btn-newsess-newws" class="btn btn-block">＋ 先新建工作区</button>
-      </div>
-    </div>
-
-    <!-- 任务弹层 -->
-    <div id="view-task" class="sheet hidden">
-      <header class="sheet-head">
-        <h2>新任务</h2>
-        <button id="btn-task-close" class="btn btn-ghost">✕</button>
-      </header>
-      <div class="task-form">
-        <div class="field">
-          <label>任务描述</label>
-          <textarea id="task-prompt" rows="4" placeholder="例如:分析这个仓库的架构,给出改进建议"></textarea>
-        </div>
-        <div class="field">
-          <label>工作区(项目目录)</label>
-          <select id="task-workspace"></select>
-          <button id="btn-ws-refresh" class="btn btn-sm">刷新</button>
-        </div>
-        <div class="field">
-          <label>模型</label>
-          <select id="task-model"></select>
-        </div>
-        <button id="btn-task-run" class="btn btn-primary btn-block">运行任务</button>
-        <p id="task-status" class="conn-status"></p>
-      </div>
-    </div>
-
-    <!-- 文件夹浏览(只读:工作区/预设根目录内) -->
-    <div id="view-fs" class="sheet hidden">
-      <header class="sheet-head">
-        <h2>📂 文件夹</h2>
-        <button id="btn-fs-close" class="btn btn-ghost">✕</button>
-      </header>
-      <div id="fs-crumb" class="fs-crumb"></div>
-      <div id="fs-list" class="fs-list"><p class="empty">加载中…</p></div>
-    </div>
-
-    <!-- 文件预览 -->
-    <div id="view-fspreview" class="sheet hidden">
-      <header class="sheet-head">
-        <h2 id="fsp-title">文件</h2>
-        <button id="btn-fsp-close" class="btn btn-ghost">✕</button>
-      </header>
-      <div id="fsp-content" class="fsp-content"></div>
-    </div>
-
-    <!-- 切换会话模型弹层 -->
-    <div id="view-model" class="sheet hidden">
-      <header class="sheet-head">
-        <h2>切换会话模型</h2>
-        <button id="btn-model-close" class="btn btn-ghost">✕</button>
-      </header>
-      <div id="model-list" class="task-form"><p class="empty">加载中…</p></div>
-    </div>
-
-    <!-- 设置弹层 -->
-    <div id="view-settings" class="sheet hidden">
-      <header class="sheet-head">
-        <h2>设置</h2>
-        <button id="btn-settings-close" class="btn btn-ghost">✕</button>
-      </header>
-      <div class="task-form">
-        <div class="field">
-          <label>服务器</label>
-          <p id="set-server" class="value-text"></p>
-        </div>
-        <div class="field">
-          <label>可用模型</label>
-          <div id="set-models" class="value-text"></div>
-        </div>
-        <div class="field">
-          <label>工作区健康</label>
-          <div id="set-health" class="value-text"><p class="empty">加载中…</p></div>
-          <button id="btn-health-refresh" class="btn btn-sm">刷新健康状态</button>
-        </div>
-        <div class="field">
-          <label>待处理中心</label>
-          <div id="set-interactions" class="value-text"><p class="empty">加载中…</p></div>
-          <button id="btn-interactions-refresh" class="btn btn-sm">刷新审批/提问</button>
-        </div>
-        <div class="field">
-          <label>诊断</label>
-          <pre id="set-diagnostics" class="value-text">点击收集诊断查看脱敏状态。</pre>
-          <button id="btn-diagnostics" class="btn btn-sm">收集诊断</button>
-        </div>
-        <div class="field">
-          <label>配置备份</label>
-          <p class="hint">桌面端设置支持导出脱敏配置。PWA 不会读取或传输本地密钥。</p>
-        </div>
-        <div class="field">
-          <label>用量与费用(今日)</label>
-          <div id="set-usage" class="value-text"><p class="empty">加载中…</p></div>
-          <button id="btn-usage-refresh" class="btn btn-sm">刷新</button>
-        </div>
-        <div class="field">
-          <label>AI 活动中心</label>
-          <pre id="set-activities" class="value-text">加载中…</pre>
-        </div>
-        <div class="field">
-          <label>工作区本地记忆(只读)</label>
-          <pre id="set-memories" class="value-text">加载中…</pre>
-        </div>
-        <div class="field">
-          <label>审计时间线</label>
-          <pre id="set-audit" class="value-text">加载中…</pre>
-        </div>
-        <div class="field">
-          <label>任务队列(串行执行)</label>
-          <pre id="set-queue" class="value-text">加载中…</pre>
-          <button id="btn-queue-refresh" class="btn btn-sm">刷新队列</button>
-        </div>
-        <div class="field">
-          <label>任务记录</label>
-          <pre id="set-task-history" class="value-text">加载中…</pre>
-        </div>
-        <div class="field">
-          <label>Harness</label>
-          <p id="set-harness" class="value-text"></p>
-        </div>
-        <div class="field">
-          <label>手机壁纸(点击切换)</label>
-          <div id="set-wallpapers" class="wallpaper-grid"><p class="empty">加载中…</p></div>
-          <div class="field-row">
-            <input id="wallpaper-upload-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" />
-            <button id="btn-wallpaper-upload" class="btn">📷 相册图片设为壁纸</button>
-          </div>
-        </div>
-        <div class="field">
-          <label>预设工作区根目录(手机端仅可在这些目录下新建文件夹工作区)</label>
-          <div id="preset-roots" class="value-text"><p class="empty">加载中…</p></div>
-          <button id="btn-preset-add" class="btn">📂 浏览文件夹添加</button>
-        </div>
-        <div class="field">
-          <label>定时任务</label>
-          <div class="field-row">
-            <input id="sched-expr" type="text" placeholder="表达式:10分钟 / 每天9:00" />
-            <input id="sched-desc" type="text" placeholder="任务描述" />
-          </div>
-          <button id="btn-sched-add" class="btn btn-block">⏰ 添加定时任务</button>
-          <div id="sched-list" class="value-text"></div>
-        </div>
-        <label class="check-row">
-          <input id="opt-temp-cache" type="checkbox" />
-          临时会话仅缓存本机(不随历史保留)
-        </label>
-        <button id="btn-clear-cache" class="btn">清除本机会话缓存</button>
-        <div class="field">
-          <label>服务操作</label>
-          <button id="btn-restart-service" class="btn btn-block" disabled title="危险操作必须在桌面端确认">重启 Harness 服务(请在桌面端确认)</button>
-        </div>
-        <button id="btn-add-home" class="btn">添加到主屏幕</button>
-        <button id="btn-forget" class="btn btn-danger">清除连接信息</button>
-      </div>
-    </div>
-  </div>
-  <div id="toast-host"></div>
+    <div class="feedback" role="status"></div>
+  </dialog>
+  <div id="toast-host" role="status"></div>
   <script src="./app.js"></script>
 </body>
 </html>

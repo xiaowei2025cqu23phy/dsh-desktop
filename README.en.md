@@ -10,13 +10,13 @@ A desktop client for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-
 
 ## What this is
 
-Harness is a capable agent runtime, but it lives in a browser tab: you have to remember to open it, remember to watch it, and the moment you step away from the machine you can only wait. This project moves it onto the desktop and adds the three things a browser tab can't do:
+The main window opens the official Harness Web UI for sessions, workspaces, files, approvals and experimental plugins. The desktop app hosts the service and adds a few ways to use it away from your desk.
 
-- **It watches for you** — when the agent is stuck waiting for approval, it comes to find you instead of you polling a tab; when idle it can also turn the screen into a screensaver (wallpaper + clock, Windows system-screensaver capable).
-- **It makes your phone a remote** — scan a QR code, then send tasks, watch streaming progress and approve in one tap; the approval queue is shared across all three surfaces, so whoever answers first wins.
-- **It turns QQ / Telegram into a remote control** — send one line in a private chat and the agent goes to work, then reports back on its own.
+- Receive notifications for approvals, questions and task results. Set quiet hours when needed.
+- Pair a phone on the same LAN to read streaming replies and answer requests in the conversation.
+- Run tasks through QQ, Telegram or a webhook. Manage access and budgets on the desktop.
 
-Everything runs locally; keys and sessions never leave your machine.
+Session data lives on the computer. Content sent to a model, paired device or bot travels over that channel.
 
 ## Contents
 
@@ -65,7 +65,7 @@ The installer ships without the agent runtime and without any config/keys (by de
 
 1. **Install Node.js (LTS)** — download the Windows Installer (.msi, matching the version range above) from https://nodejs.org/zh-cn/download and click through; or run `winget install OpenJS.NodeJS.LTS` in PowerShell. Verify with `node -v` in a new terminal. (Slow network? `npm config set registry https://registry.npmmirror.com`.)
 2. **Install this desktop app** — download the installer above (or the portable zip) and run it.
-3. Open **Settings → Models** in the session view to configure a provider and its API key. The first-run checklist links to the same page.
+3. Open **Settings → Models** and configure a provider and API key. When no models are configured, use the model setup button in the top bar.
 
 > No manual dsh install needed: on first launch the desktop fetches the agent runtime via `npx`.
 > Want the QQ bot too? Register a bot on the QQ Open Platform and paste AppID/Secret into Settings → Desktop → QQ bot (see [QQ-BOT.md](docs/QQ-BOT.md)).
@@ -78,41 +78,35 @@ The installer ships without the agent runtime and without any config/keys (by de
 
 - **Embedded Web UI** includes sessions, tools, and plugins. The desktop hosts a single harness instance and takes the address and login token from its own startup output.
 - **Screensaver (system screensaver replacement)**: after N idle minutes, a fullscreen wallpaper + clock appears; click, key, wheel, or touch exits instantly (mouse movement does not, so a jittery mouse doesn't dismiss it). **Purely visual — it runs no agent task**, spending no tokens or CPU. Can be registered as the Windows system screensaver, with the previous settings backed up and restored.
-- **Phone remote control (PWA)**: scan the QR code to connect over LAN — send tasks, watch live streaming progress, stop tasks; **one-tap approval/question cards** — no more waiting forever when the agent asks for permission. Add it to the home screen to use it like an app. Remote access is LAN-only and auto-disables after 2 hours by default; **never expose the harness via tunneling, port forwarding or a public reverse proxy**. **A valid token is the access decision**: a phone or script holding it connects right away, so holding the token means holding control of this PC — the real protections are LAN-only reachability plus token secrecy. Control stays on the desktop: pause every connection at once, pause/blacklist an individual device (a paused or blacklisted device is rejected even with a valid token), auto-pause on lock/sleep, and optionally bind only the current LAN IP (default is 0.0.0.0 on all adapters, including VPN/virtual ones).
-- **PWA offline shell (optional HTTPS)**: enabling HTTPS in settings generates a self-signed certificate covering every local LAN IP. After trusting it once on the phone, the Service Worker registers — the app shell is cached and opens offline, and "Add to Home Screen" works. Over plain HTTP browsers refuse to register a Service Worker, so the PWA runs as an ordinary tab instead.
-- **Persistent status bar**: three live chips in the top bar — running activities ▶, today's token usage 💰, connected remote devices 📱 — visible without sending a command or opening settings. The phone gets the same strip (running / usage).
-- **First-run onboarding**: a three-step checklist on first launch (① harness ready ② model configured ③ start using), showing each step's live status and jumping straight to model setup — no need to guess the next step from the docs.
+- **Phone PWA** supports QR pairing, workspace groups, search, streaming Markdown, steering, model switching, exports and reconnection. Answer approvals and questions in the conversation.
+- **Glass themes** offer three gradients with optional phone wallpaper from the desktop. The app shell can be cached over trusted HTTPS.
 - **QQ / Telegram bot channels**: run tasks from private chat (in groups the bot chats only — every command and query is ignored); **proactive push** enabled (QQ 48h interaction window) — task done, failed, or needs approval, the bot comes to you; low-risk approvals carry inline **Allow/Deny buttons** (high-risk write/delete/exec operations are routed to the desktop for confirmation); access control is **disabling "allow being added as a friend" on the platform** (confirmed once on first enable) plus an optional **openid allowlist** (empty = unrestricted).
 - **QQ bot experience (0.6.0+)**: workspace-less tasks merge into one per-user default task session (no more session spam; the same session is reused across restarts); pick a workspace with `任务 @workspace` or send tasks while inside a workspace chat; `进展` shows the phase (thinking/tool/output/done + product hint); tasks are silent by default, `播报` opts into live digests; robot chats (DM & groups) live in a visible "机器人对话" workspace; **groups are chat-only — commands and queries are ignored** (so strangers cannot read your data or drive your PC) with a safety reminder; archived sessions can be brought back anytime with `恢复 <sessionId>`; full command set & deployment/permission guide: [QQ-BOT.md](docs/QQ-BOT.md).
 - **Default chat mode**: with one toggle, plain messages enter pure chat directly (no workspace bound) — no command prefix needed.
 - **Unified settings** bring wallpaper, screensaver, notifications, budgets, mobile access and bots into **Settings → Desktop**. Manage providers and keys in **Settings → Models** and switch the default model from the top bar.
 - **Per-surface wallpapers + beads pixel filter**: separate wallpapers for main window / phone / screensaver, crop editor, position offset, mask; import your own images and pixelate them locally (no copyright issues); five built-in packs (Deep Space / Beads / Starfield / Geometric / Cyber) applied to all three surfaces in one click.
 - **Harness hosting** runs `@deepseek-ai/dsh@0.3.0-rc.4` on a port assigned by the OS and can restart the process after a crash.
-- **AI activity center & local memory**: one place to see remote task status, source and workspace; per-workspace local project memory (summary / conventions / commands / notes) with drafts generated from README and package.json; injection is off by default and only joins a task's context for matching directories once you explicitly enable it.
-- **Auditable timeline & tiered notifications**: tasks, approvals, questions and memory usage form an exportable, clearable local timeline; approval, question, success and failure notifications toggle independently with quiet hours.
-- **Serial task queue**: tasks persist into a queue and line up behind a running one; failures retry automatically (exponential backoff 30s/60s, max 2 attempts); tasks interrupted by an app restart are marked failed and can be retried by hand; the workbench "task queue" panel supports cancel and retry-now.
-- **Three-page workbench**: top-bar tabs **Workbench / Workspaces / Sessions** — workbench aggregates pending approvals, the activity center, workspace health, the task queue, usage and audit; the workspace page shows health, local memory and related activity per workspace; the settings drawer keeps only real configuration.
+- **Notifications and quiet hours** include separate switches for approvals, questions, task completion and failures.
+- **Usage budgets** include daily and monthly limits, a cost multiplier and optional blocking of new bot, queued and scheduled tasks. Configured limits are checked after each turn.
+- **Maintenance** includes configuration backups, diagnostics and updates. Expand the logs inside Harness service to see startup output and errors.
 - **SQLite local storage**: activities, audit and the task queue live in local SQLite (`userData/local.db`, zero extra dependencies) with transactional writes and indexed queries; legacy JSON data migrates automatically on first launch.
-- **File preview enhancements**: the phone PWA previews very large text in chunks and shows images inline (≤2MB), still bounded by the workspace allowlist.
 - **System tray**: auto-start on boot, one-click screensaver, quick Web UI access, update notifications.
 
 ## Demos
 
-**Main window with wallpaper pass-through** (the main-window wallpaper shows through the embedded chat pages):
+**Desktop** opens the official session page. Settings in the top bar opens the [Desktop section](docs/screenshots/desktop-settings.png).
 
-![Main window demo](assets/demo-main.gif)
+![Main window](docs/screenshots/desktop.png)
 
-**Phone PWA remote control** (scan to connect → pick workspace & model → run a task → watch it live):
+**Phone** lets you pair, find a session and pick up the conversation.
 
-![Phone remote control demo](assets/demo-remote.gif)
+<p>
+  <img src="docs/screenshots/pwa-connect.png" width="31%" alt="Pair by QR code or token">
+  <img src="docs/screenshots/pwa-sessions.png" width="31%" alt="Search sessions and browse workspace groups">
+  <img src="docs/screenshots/pwa-chat.png" width="31%" alt="Mobile conversation with a code block">
+</p>
 
-**Screensaver** (fullscreen wallpaper + clock when idle; wallpaper fully customizable):
-
-![Screensaver demo](assets/demo-screensaver.gif)
-
-> That demo was recorded while the screensaver could still show the agent's live output; today it shows only the wallpaper and clock.
-
-> Recorded with the built-in "whale ocean" sample wallpaper — no personal wallpapers or session content involved.
+Screenshots use an isolated profile and sample messages.
 
 ## Quick Start
 
@@ -163,39 +157,19 @@ The desktop manages only the instances it starts. It ignores the legacy `mode`, 
 
 Choose backgrounds separately in **Settings → Desktop → Appearance and wallpaper**.
 
-- **Main-window wallpaper**: the top bar and settings drawer show a frosted-glass pass-through (the embedded Web UI's area is unaffected).
+- **Main window** wallpaper shows through the top bar, settings drawer and embedded session view. The desktop pet is optional.
+- **Phone** wallpaper can be set independently and toggled in the phone's connection and appearance sheet.
 - **Screensaver wallpaper**: fullscreen background with an adjustable mask (0.1–0.9) for legibility.
 - Images are copied into the app data directory (`%APPDATA%/DeepSeek Harness Desktop/wallpapers`) so moving/deleting the original is harmless; png/jpg/jpeg/gif/webp/bmp supported.
 
 ### Phone remote control (PWA)
 
-Enable **Settings → Desktop → Mobile access (PWA)** to start a LAN gateway. It uses Bearer token authentication and defaults to port 3082.
+1. Open **Settings → Desktop → Mobile access (PWA)** and enable the LAN gateway. The default port is `3082`. Use the address and access period shown on the desktop.
+2. Connect both devices to the same trusted Wi-Fi. Scan the QR code with your phone camera, or open the gateway in a browser and enter the token. Devices that supply an ID are registered on first connection.
+3. Search sessions or start a conversation in an existing workspace, a preset root or the default directory. The model button beside the composer only changes the current session. Queue or steer a message, stop generation, and use the session menu to archive or export Markdown.
+4. Tap the connection status for theme, wallpaper and connection settings. After a network drop the app reconnects, syncs the conversation and restores pending questions and approvals. See the [phone guide](docs/PWA.md).
 
-1. Connect the phone to the same Wi-Fi and scan the **QR code** in the settings panel (or open `http://<PC-IP>:3082`).
-2. The phone's first connection just works (a valid token is the access decision); the device is registered automatically in the desktop's **Connected devices** list so you can pause or blacklist it later.
-3. The PWA fills in the address & token automatically, shows a **persistent status strip** (running activities ▶, today's token usage 💰) fed by the same data as the desktop.
-
-**Installing it as an app (PWA)**:
-
-- By default it runs over plain HTTP. A phone browser treats `http://192.168.x.x` as a non-secure context and **will not register a Service Worker** — the PWA still works as an ordinary tab (messaging/tasks/approvals online), it just doesn't cache the app shell.
-- For the full offline shell and "Add to Home Screen": **Settings → Desktop → Mobile access (PWA) → Enable HTTPS** (self-signed certificate covering every local LAN IP, cached in userData). The phone warns about the untrusted certificate on first visit — trust it once and the Service Worker registers automatically afterwards. The settings panel shows the **certificate SHA-256 fingerprint and the addresses it covers** so you can verify it before trusting. When the LAN IP changes, the certificate is re-issued automatically and needs to be trusted once more under the new fingerprint.
-- See [docs/PWA.md](docs/PWA.md).
-
-> Security: remote access auto-disables 2 hours after enabling (expiry policy adjustable in settings); LAN only — **never expose it via tunneling/port-forwarding**. **A valid token is the access decision**: any phone or script holding it can drive this PC like you do, so keep the token secret and regenerate it in settings if it leaks.
-> Control stays on the desktop: pausing every connection **drops established connections immediately** rather than waiting for the next request; single-device pause/blacklist (a paused or blacklisted device is rejected even with a valid token); auto-pause on lock/sleep; optional binding to the current LAN IP only.
-
-Phone features:
-- **Workspace-first new conversations** (same flow as harness Web): pick or create a workspace first, then start a conversation; new sessions land in the chosen workspace group (preset roots work as workspaces too)
-- **Sessions**: list / history / live streaming / stop; send modes: queue, or steer (interrupt & insert)
-- **Permission presets** per new session: workspace-write or danger-full-access (harness `/permission`; needs a recent harness)
-- **Tasks**: description + workspace + model, run & watch live
-- **Workspaces**: list / create / folder browsing; **file preview**: text/Markdown/images/video (mp4/webm)/audio/PDF — when the browser blocks inline PDF, use open-in-new-tab / download
-- **Wallpaper**: built-in packs, or **upload a picture from the phone gallery** as wallpaper
-- **Settings**: preset workspace roots (view/remove/browse-to-add), scheduled tasks, restart Harness
-- **Auto-reconnect**: exponential backoff after network drops; returns to the same conversation
-- **Security**: Bearer token (the only access decision) + device pause/blacklist + RPC allowlist + file-browse allowlist (workspaces/preset roots only, 403 otherwise), LAN only
-
-The **🗄 Archived** section restores sessions to their original workspace through `workspace/unarchiveSession`.
+**Keep the token and QR code private.** Access defaults to two hours. The desktop can pause all connections, restrict devices, pause on lock or rotate the token. Devices report their own identifiers, so rotate the token if it may have leaked. Keep the gateway off the public internet.
 
 ## QQ Bot Remote Control (optional)
 
@@ -242,7 +216,10 @@ npm start        # build + electron .
 
 npm test         # offline test suite (no harness needed): command parsing, RPC protocol, approval flow, task queue, SQLite, gateway disconnect
 npm run lint     # ESLint (flat config, type-aware rules)
-npm run smoke    # isolated DSH_HOME, real harness, and local model fixture
+npm run smoke             # real Harness with a local model fixture
+npm run test:settings     # isolated Electron and the official settings UI
+node scripts/check-ui.mjs # isolated Electron, real gateway and sample phone sessions
+node scripts/check-ui.mjs --live # real rc.4 with phone UI and local model fixture
 
 npm run pack          # package installer + portable zip into release/
 npm run pack:zip      # portable zip only
@@ -291,12 +268,16 @@ src/main/          main process
   tray.ts / windows.ts  system tray and window management
 src/preload.ts     preload (IPC bridge; the renderer never touches Electron directly)
 src/renderer/      renderer (classic scripts, no bundler)
-  index.html       main window (control bar + workbench + webview)
+  index.html       main window with a compact top bar, webview and settings drawer
   main.ts          main-window logic
   screensaver.html fullscreen screensaver (wallpaper + clock)
 src/remote/        phone PWA (served by the gateway)
-  index.html app.ts  single-page app
-  sw.js              offline shell (registers only over HTTPS)
+  index.html app.css  responsive glass interface
+  app.ts pairing.ts   session navigation and pairing
+  sessions.ts list.ts workspace groups, search and new conversations
+  chat.ts requests.ts streaming messages and inline requests
+  api.ts events.ts    gateway requests and SSE reconnection
+  sw.js               public shell cache
   manifest.webmanifest + icons
 scripts/           build, smoke, e2e and offline test scripts
 ```
@@ -307,7 +288,7 @@ The desktop targets `@deepseek-ai/dsh@0.3.0-rc.4`. A login token is exchanged fo
 
 ## Known Limitations
 
-- Mobile browsers generally refuse to preview PDFs inside an iframe; the phone offers "open in new tab / download" instead.
+- Phone drafts are held in memory for the current connection. Disconnecting, closing or refreshing the page discards them.
 - The screensaver is purely visual (wallpaper + clock) and carries no interaction; watch what the agent is doing in the main Web UI or on the phone PWA.
 - System screensaver registration is Windows-only (registry-based; original settings are backed up before registering and restored on unregister); macOS/Linux use the built-in idle-detection mode instead.
 - The screensaver window follows system screensaver behavior (no auto-wake from sleep).

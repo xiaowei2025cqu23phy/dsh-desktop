@@ -10,10 +10,8 @@ import { type ConfigStore, type UsageConfig } from './config'
 import type { RemoteGateway } from './gateway'
 import type { HarnessManager } from './harness'
 import type { ModelManager } from './models'
-import { isSameOrUnder } from './path-policy'
 import type { QQBotAdapter } from './qq-bot'
 import type { RemoteCommandProcessor } from './remote-commands'
-import { historyUserContent } from './remote-util'
 import type { ScreensaverController } from './screensaver'
 import type { TelegramBotAdapter } from './telegram-bot'
 import type { UpdateChecker } from './updater'
@@ -47,7 +45,6 @@ export function registerIpc(deps: IpcDeps): void {
     return deps.harness.status()
   })
   ipcMain.handle('harness:restart', () => deps.harness.restart())
-  ipcMain.handle('harness:stop', () => deps.harness.stop())
   ipcMain.handle('harness:getLogs', () => deps.harness.logs.slice(-200))
   ipcMain.handle('harness:openWebUi', () => {
     const url = deps.harness.webUiUrl()
@@ -59,7 +56,7 @@ export function registerIpc(deps: IpcDeps): void {
     const models = await deps.models.models()
     return { groups: models.groups, failures: models.failures, selected: models.default ?? null }
   }
-  // 首启引导与顶栏会同时读取目录。共享在途请求，重启时不能复用上一进程的结果。
+  // 合并同一进程的模型目录请求，重启时不能复用上一进程的结果。
   const loading = new WeakMap<ReturnType<HarnessManager['client']>, ReturnType<typeof readModels>>()
   ipcMain.handle('models:list', async () => {
     const empty = { groups: [], failures: [], selected: null }
@@ -95,16 +92,15 @@ export function registerIpc(deps: IpcDeps): void {
     ipcMain.handle('remote:state', () => gateway.state())
     ipcMain.handle('remote:httpsCertInfo', () => gateway.httpsCertInfo())
     ipcMain.handle('remote:pairUrl', () => gateway.pairUrl())
-    ipcMain.handle('remote:qrDataUrl', () => gateway.qrDataUrl())
     ipcMain.handle('remote:qrDataUrls', () => gateway.qrDataUrls())
-  ipcMain.handle('remote:approvedDevices', () => gateway.approvedDevices())
-  ipcMain.handle('remote:revokeDevice', (_event, id: string) => gateway.revokeDevice(id))
-  ipcMain.handle('remote:setPaused', (_event, paused: boolean) => gateway.setPaused(paused))
-  ipcMain.handle('remote:pauseDevice', (_event, id: string) => gateway.pauseDevice(id))
-  ipcMain.handle('remote:resumeDevice', (_event, id: string) => gateway.resumeDevice(id))
-  ipcMain.handle('remote:blacklistDevice', (_event, id: string) => gateway.blacklistDevice(id))
-  ipcMain.handle('remote:unblacklistDevice', (_event, id: string) => gateway.unblacklistDevice(id))
-  ipcMain.handle('remote:blacklistedDevices', () => gateway.blacklistedDevices())
+    ipcMain.handle('remote:approvedDevices', () => gateway.approvedDevices())
+    ipcMain.handle('remote:revokeDevice', (_event, id: string) => gateway.revokeDevice(id))
+    ipcMain.handle('remote:setPaused', (_event, paused: boolean) => gateway.setPaused(paused))
+    ipcMain.handle('remote:pauseDevice', (_event, id: string) => gateway.pauseDevice(id))
+    ipcMain.handle('remote:resumeDevice', (_event, id: string) => gateway.resumeDevice(id))
+    ipcMain.handle('remote:blacklistDevice', (_event, id: string) => gateway.blacklistDevice(id))
+    ipcMain.handle('remote:unblacklistDevice', (_event, id: string) => gateway.unblacklistDevice(id))
+    ipcMain.handle('remote:blacklistedDevices', () => gateway.blacklistedDevices())
     // 用系统文件资源管理器挑选预设工作区根目录(多选)。
     ipcMain.handle('dialog:pickDirectories', async (event) => {
       const win = BrowserWindow.fromWebContents(event.sender)
@@ -118,23 +114,6 @@ export function registerIpc(deps: IpcDeps): void {
         : await dialog.showOpenDialog(win, options)
       return result.canceled ? [] : result.filePaths
     })
-    // 挑选单个可执行文件(如本地 harness 的 run-local.cmd / 启动脚本)。
-    ipcMain.handle('dialog:pickFile', async (event) => {
-      const win = BrowserWindow.fromWebContents(event.sender)
-      const options: Electron.OpenDialogOptions = {
-        title: '选择 harness 启动脚本(.cmd / .bat / .js / .mjs)',
-        buttonLabel: '选择',
-        properties: ['openFile'],
-        filters: [
-          { name: '启动脚本', extensions: ['cmd', 'bat', 'js', 'mjs', 'cjs', 'exe'] },
-          { name: '全部文件', extensions: ['*'] },
-        ],
-      }
-      const result = win === null
-        ? await dialog.showOpenDialog(options)
-        : await dialog.showOpenDialog(win, options)
-      return result.canceled ? null : (result.filePaths[0] ?? null)
-    })
   }
 
   // ---- QQ 机器人 ----
@@ -142,7 +121,6 @@ export function registerIpc(deps: IpcDeps): void {
     const qqBot = deps.qqBot
     ipcMain.handle('qq:getConfig', () => qqBot.getConfig())
     ipcMain.handle('qq:setConfig', (_event, patch: object) => qqBot.setConfig(patch))
-    ipcMain.handle('qq:status', () => qqBot.isStarted())
     ipcMain.handle('qq:diag', () => qqBot.diag())
     ipcMain.handle('qq:onboardStart', () => qqBot.onboardStart())
     ipcMain.handle('qq:onboardStatus', () => qqBot.onboardStatus())
@@ -154,7 +132,6 @@ export function registerIpc(deps: IpcDeps): void {
     const telegramBot = deps.telegramBot
     ipcMain.handle('telegram:getConfig', () => telegramBot.getConfig())
     ipcMain.handle('telegram:setConfig', (_event, patch: object) => telegramBot.setConfig(patch))
-    ipcMain.handle('telegram:status', () => telegramBot.isStarted())
     ipcMain.handle('telegram:diag', () => telegramBot.diag())
     ipcMain.handle('telegram:bindStart', () => telegramBot.bindStart())
     ipcMain.handle('telegram:bindCancel', () => telegramBot.bindCancel())
@@ -170,174 +147,11 @@ export function registerIpc(deps: IpcDeps): void {
   ipcMain.handle('usage:getConfig', () => deps.config.get().usage)
   ipcMain.handle('usage:setConfig', (_event, patch: Record<string, unknown>) => {
     deps.config.update('usage', sanitizeUsagePatch(patch))
+    deps.commands?.invalidateUsageReport()
     return deps.config.get().usage
   })
   ipcMain.handle('notifications:getConfig', () => deps.config.get().notifications)
   ipcMain.handle('notifications:setConfig', (_event, patch: object) => deps.config.update('notifications', patch))
-  // ---- 用量报告(QQ/PWA/桌面端共用同一统计) ----
-  ipcMain.handle('usage:report', async () => {
-    if (!harnessReady()) return null
-    // 状态栏每 10 秒轮询一次,而它连带的 session.list 在会话多时非常慢。
-    // 失败返回 null(界面显示占位),不要把异常抛回渲染层 —— 否则主进程日志里
-    // 会每 10 秒出现一条 "Error occurred in handler for 'usage:report'",
-    // 既淹没真正的错误,也让人以为应用坏了。
-    try {
-      return (await deps.commands?.usageReport()) ?? null
-    } catch (error) {
-      console.error('[usage] 报表构建失败:', error instanceof Error ? error.message : String(error))
-      return null
-    }
-  })
-  ipcMain.handle('interactions:list', () => deps.commands?.pendingInteractions() ?? [])
-  ipcMain.handle('interactions:respondApproval', (_event, sessionId: string, approvalId: string, outcome: 'allowed-once' | 'rejected') => deps.commands?.respondApprovalDesktop(sessionId, approvalId, outcome) ?? '不可用')
-  ipcMain.handle('interactions:respondQuestion', (_event, sessionId: string, questionId: string, optionIndex: number) => deps.commands?.respondQuestionDesktop(sessionId, questionId, optionIndex) ?? '不可用')
-  ipcMain.handle('tasks:history', () => deps.config.get().taskHistory ?? [])
-  ipcMain.handle('queue:list', () => deps.commands?.queueList() ?? [])
-  ipcMain.handle('queue:cancel', (_event, id: string) => deps.commands?.cancelQueueEntry(id) ?? '队列不可用')
-  ipcMain.handle('queue:retry', (_event, id: string) => deps.commands?.retryQueueEntry(id) ?? '队列不可用')
-  ipcMain.handle('activity:list', () => deps.config.activities())
-  // 活动中心「停止」/「全部停止」:走 session.cancel,成功与失败都回一个结果对象供界面提示。
-  ipcMain.handle('activity:stop', (_event, sessionId: string) =>
-    deps.commands?.stopSession(sessionId) ?? { ok: false, message: '操作不可用' })
-  ipcMain.handle('activity:stopAll', () =>
-    deps.commands?.stopAllSessions() ?? { ok: false, message: '操作不可用' })
-  // 清理入口:活动/队列/任务历史堆积会让人找不到当前在跑的东西。
-  // 一律只清「已结束」的条目 —— 运行中/等待中的记录被删掉,用户就再没有入口看到并停止它。
-  ipcMain.handle('activity:delete', (_event, id: string) => {
-    deps.config.deleteActivity(id)
-    return { ok: true }
-  })
-  ipcMain.handle('activity:clearFinished', () => ({ ok: true, removed: deps.config.clearFinishedActivities() }))
-  ipcMain.handle('queue:delete', (_event, id: string) => {
-    const removed = deps.config.deleteQueueEntry(id)
-    return removed ? { ok: true } : { ok: false, message: '该条目正在排队或运行中,请先取消再删除' }
-  })
-  ipcMain.handle('queue:clearFinished', () => ({ ok: true, removed: deps.config.clearFinishedQueue() }))
-  ipcMain.handle('tasks:clearHistory', () => {
-    const removed = (deps.config.get().taskHistory ?? []).length
-    deps.config.update('taskHistory', [])
-    return { ok: true, removed }
-  })
-  ipcMain.handle('workspace:health', () => {
-    if (!harnessReady()) return Promise.resolve([])
-    return deps.gateway?.healthReport() ?? Promise.resolve([])
-  })
-  ipcMain.handle('workspace:changes', (_event, path: string, diff = false) => deps.gateway?.changesReport(path, diff) ?? { path, status: '', unavailable: true })
-  ipcMain.handle('workspace:openFolder', async (_event, path: string) => {
-    const { shell } = await import('electron')
-    const { existsSync, statSync } = await import('node:fs')
-    if (typeof path !== 'string' || path.trim() === '' || !existsSync(path) || !statSync(path).isDirectory()) return '路径无效'
-    const error = await shell.openPath(path)
-    return error === '' ? 'ok' : error
-  })
-  ipcMain.handle('audit:list', () => deps.config.auditList())
-  ipcMain.handle('audit:clear', () => deps.config.clearAudit())
-  ipcMain.handle('audit:export', async () => {
-    const result = await dialog.showSaveDialog({ title: '导出本地审计记录', defaultPath: 'dsh-audit.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
-    if (result.canceled || result.filePath === undefined) return null
-    const { writeFileSync } = await import('node:fs')
-    writeFileSync(result.filePath, JSON.stringify(deps.config.auditList(), null, 2), 'utf8')
-    return result.filePath
-  })
-  ipcMain.handle('memory:list', () => deps.config.get().workspaceMemories ?? {})
-  ipcMain.handle('memory:get', (_event, path: string) => deps.config.memory(path))
-  ipcMain.handle('memory:set', (_event, path: string, memory: { enabled: boolean; summary: string; conventions: string; commands: string; notes: string }) => {
-    deps.config.setMemory(path, { ...memory, updatedAt: Date.now() })
-    deps.config.appendAudit({ time: Date.now(), type: 'memory.updated', detail: `更新工作区记忆:${path}` })
-    return deps.config.memory(path)
-  })
-  ipcMain.handle('memory:clear', (_event, path: string) => {
-    deps.config.clearMemory(path)
-    deps.config.appendAudit({ time: Date.now(), type: 'memory.cleared', detail: `清空工作区记忆:${path}` })
-    return true
-  })
-  ipcMain.handle('memory:suggest', async (_event, path: string) => {
-    const { readFileSync, existsSync } = await import('node:fs')
-    const { join } = await import('node:path')
-    const suggest: { summary: string; commands: string; conventions: string } = { summary: '', commands: '', conventions: '' }
-    // README → 简介草稿(跳过标题/图片/链接行,取前 3 行正文)。
-    for (const name of ['README.md', 'README', 'readme.md', 'readme']) {
-      const file = join(path, name)
-      if (existsSync(file)) {
-        try {
-          const text = readFileSync(file, 'utf8').slice(0, 8192)
-          const lines = text.split('\n').map((line) => line.trim())
-            .filter((line) => line !== '' && !line.startsWith('#') && !line.startsWith('![') && !line.startsWith('[') && !line.startsWith('---'))
-          suggest.summary = lines.slice(0, 3).join('\n').slice(0, 300)
-        } catch {
-          /* 读取失败时跳过 README。 */
-        }
-        break
-      }
-    }
-    // package.json → 常用命令草稿 + 技术栈。
-    const pkgFile = join(path, 'package.json')
-    if (existsSync(pkgFile)) {
-      try {
-        const pkg = JSON.parse(readFileSync(pkgFile, 'utf8')) as { scripts?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
-        const scripts = pkg.scripts ?? {}
-        const lines: string[] = []
-        for (const name of ['build', 'test', 'dev', 'lint', 'start']) {
-          if (typeof scripts[name] === 'string') lines.push(`${name}: ${scripts[name]}`)
-        }
-        suggest.commands = lines.join('\n').slice(0, 300)
-        if (suggest.summary === '') {
-          const deps = Object.keys(pkg.dependencies ?? {}).slice(0, 10).join(', ')
-          if (deps !== '') suggest.summary = `技术栈: ${deps}`
-        }
-      } catch {
-        /* package.json 解析失败时跳过。 */
-      }
-    }
-    // 新增(P3-3):从该工作区的近期会话归纳候选——首条消息补简介、工具调用补常用命令,
-    // 让记忆「更主动」,不只依赖 README/package.json。
-    try {
-      const client = deps.harness.client()
-      const list = await client.rpc<{ items: Array<{ sessionId: string; cwd?: string; updatedAt?: number; blank?: boolean; origin?: string }> }>('session.list', {})
-      const recent = (list.items ?? [])
-        .filter((s) => !s.blank && !(typeof s.origin === 'string' && s.origin !== '') &&
-          typeof s.cwd === 'string' && isSameOrUnder(s.cwd, path))
-        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-        .slice(0, 3)
-      const firstMessages: string[] = []
-      const toolCommands: string[] = []
-      for (const s of recent) {
-        try {
-          const hist = await client.rpc<{ events: Array<Record<string, unknown>> }>('session.history', { sessionId: s.sessionId, maxMessages: 8 }, 15000)
-          for (const entry of hist.events ?? []) {
-            const raw = entry !== null && typeof entry === 'object' ? entry : {}
-            const inner = raw.event
-            const ev = (inner !== null && typeof inner === 'object' ? inner : raw) as Record<string, unknown>
-            const data = (ev.data !== null && typeof ev.data === 'object' ? ev.data : {}) as Record<string, unknown>
-            if (ev.type === 'user/message') {
-              const content = historyUserContent(data)
-              if (Array.isArray(content)) {
-                const text = content.map((b) => (b !== null && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string' ? (b as { text: string }).text : '')).join('').trim()
-                if (text !== '') firstMessages.push(text.slice(0, 120))
-              }
-            } else if (ev.type === 'tool/call' && typeof data.name === 'string') {
-              const name = data.name.toLowerCase()
-              if (/bash|exec|shell|sh|npm|pnpm|yarn|node|tsc|python|pip|git|cargo|\bgo\b/i.test(name)) {
-                const args = typeof data.arguments === 'string' ? data.arguments : ''
-                const brief = args.replace(/\s+/g, ' ').trim().slice(0, 80)
-                if (brief !== '') toolCommands.push(`${name} ${brief}`)
-              }
-            }
-          }
-        } catch {
-          /* 单个会话历史读取失败跳过,不影响其它候选。 */
-        }
-      }
-      if (suggest.summary === '' && firstMessages.length > 0) suggest.summary = `近期会话:${firstMessages[0]}`
-      const extra = [...new Set(toolCommands)].slice(0, 6).join('\n')
-      if (extra !== '') {
-        suggest.commands = suggest.commands === '' ? extra : `${suggest.commands}\n${extra}`
-      }
-    } catch {
-      /* 会话扫描失败(harness 未就绪等)不影响基础草稿。 */
-    }
-    return suggest
-  })
   ipcMain.handle('diagnostics:collect', () => deps.diagnostics?.() ?? { error: '诊断不可用' })
   ipcMain.handle('diagnostics:export', async () => {
     const result = await dialog.showSaveDialog({ title: '导出脱敏诊断报告', defaultPath: 'dsh-diagnostics.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
@@ -356,17 +170,12 @@ export function registerIpc(deps: IpcDeps): void {
   ipcMain.handle('config:importSafe', async () => {
     const result = await dialog.showOpenDialog({ title: '导入脱敏配置', properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] })
     if (result.canceled || result.filePaths[0] === undefined) return null
-    return deps.config.importSafe(result.filePaths[0])
+    const imported = deps.config.importSafe(result.filePaths[0])
+    deps.commands?.invalidateUsageReport()
+    return imported
   })
   // ---- 机器人指令集(桌面端可查看) ----
   ipcMain.handle('bot:help', () => deps.commands?.fullHelp() ?? '(指令集不可用)')
-
-  // ---- 首启引导 ----
-  ipcMain.handle('onboarding:get', () => deps.config.get().onboarding?.done === true)
-  ipcMain.handle('onboarding:complete', () => {
-    deps.config.update('onboarding', { done: true })
-    return true
-  })
 
   // ---- 外观 ----
   ipcMain.handle('appearance:getConfig', () => deps.appearance.getConfig())

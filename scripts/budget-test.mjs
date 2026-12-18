@@ -237,6 +237,40 @@ const rpcMethods = (log) => log.filter(([kind]) => kind === 'rpc').map(([, metho
   check('跨月重置:任务照常启动', reply.includes('任务已启动'), true)
 }
 
+// 无桌面状态栏时，只对设置了预算的回合做全局检查。使用与 rc.4 一致的最终消息。
+{
+  const sessionId = 'mobile'
+  const sessions = [{ sessionId, updatedAt: Date.now() }]
+  const emit = (processor, type, data, time = Date.now()) => processor.handleInteractionFrame({
+    type: 'server-request', rpcId: type, method: 'session/event', payload: { sessionId, event: { type, time, data } },
+  })
+  const off = makeProcessor({ sessions, usage: { dailyBudget: 0, monthlyBudget: 0 } })
+  emit(off.processor, 'turn/end', {})
+  check('无预算时回合结束不查询目录', rpcMethods(off.log), [])
+
+  const { processor, notices, log } = makeProcessor({ sessions, usage: { dailyBudget: 10, monthlyBudget: 0, onExceed: 'block' } })
+  const previous = new Date()
+  previous.setHours(-1, 30, 0, 0)
+  emit(processor, 'assistant/message', { usage: { inputTokens: 100 } }, previous.getTime())
+  emit(processor, 'request/header', { header: { config: { provider: 'test', model: 'one' } } })
+  emit(processor, 'assistant/message', { usage: { inputTokens: 8 } })
+  emit(processor, 'turn/end', {})
+  await new Promise(resolve => setImmediate(resolve))
+  check('回合结束自动提醒且同会话昨日用量已排除', notices.length, 1)
+  check('每个回合只需一次全量会话查询', rpcMethods(log), ['session.list'])
+  const other = { channel: 'telegram', userId: 'other' }
+  check('个人查询不会使用全局缓存', (await processor.usageReport(other)).tokens.total, 0)
+  checkMoney('个人查询不覆盖全局预算', (await processor.usageReport()).budget.daily.spent, 8)
+
+  emit(processor, 'request/header', { header: { config: { provider: 'test', model: 'two' } } })
+  feedTokens(processor, sessionId, 4)
+  emit(processor, 'assistant/message', { usage: { inputTokens: 4 } })
+  emit(processor, 'turn/end', {})
+  const report = await processor.usageReport()
+  checkMoney('实时帧与最终消息同时带用量只计算一次', report.budget.daily.spent, 12)
+  check('新回合结束刷新拦截判定', report.budget.blocked, true)
+}
+
 if (failures > 0) {
   console.error(`\n${failures} 项失败`)
   process.exit(1)

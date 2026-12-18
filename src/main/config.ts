@@ -74,10 +74,7 @@ export interface RemoteConfig {
   expiresAt: number | null
   /** 已连接过的远程设备(paused = 桌面端已暂停该设备;blacklistedDevices 为拉黑名单)。 */
   approvedDevices: Array<{ id: string; label: string; address: string; approvedAt: number; lastSeenAt: number; paused?: boolean }>
-  /**
-   * 预设工作区根目录:手机端只能在这些目录下新建文件夹工作区并发布任务;
-   * 已有工作区(含电脑端创建的)不受限,均可选择。
-   */
+  /** 手机新对话可直接选择的目录，已有工作区另由 Harness 提供。 */
   presetWorkspaceRoots: string[]
 }
 
@@ -283,8 +280,6 @@ export interface AppConfig {
   workspaceMemories: Record<string, WorkspaceMemory>
   /** 本地审计时间线,不含模型请求正文。 */
   auditLog: AuditEntry[]
-  /** 首启引导状态(完成后再启动不再显示欢迎引导)。 */
-  onboarding: { done: boolean }
 }
 
 const DEFAULTS: AppConfig = {
@@ -367,7 +362,6 @@ const DEFAULTS: AppConfig = {
   activities: [],
   workspaceMemories: {},
   auditLog: [],
-  onboarding: { done: false },
 }
 
 /**
@@ -593,7 +587,7 @@ export class ConfigStore {
     return target
   }
 
-  /** 返回最近活动,供主窗口和 PWA 离线查看(SQLite)。 */
+  /** 返回最近活动,供远程网关和任务恢复使用(SQLite)。 */
   activities(): ActivityRecord[] {
     return [...this.db.activities()].sort((a, b) => b.updatedAt - a.updatedAt)
   }
@@ -613,48 +607,9 @@ export class ConfigStore {
     return this.db.auditList()
   }
 
-  /** 清空审计时间线(SQLite)。 */
-  clearAudit(): void {
-    this.db.clearAudit()
-  }
-
-  /** 删除单条活动记录。 */
-  deleteActivity(id: string): void {
-    this.db.deleteActivity(id)
-  }
-
-  /** 清掉已结束的活动记录,返回删除条数。 */
-  clearFinishedActivities(): number {
-    return this.db.clearFinishedActivities()
-  }
-
-  /** 清掉已结束的队列记录,返回删除条数。 */
-  clearFinishedQueue(): number {
-    return this.db.clearFinishedQueue()
-  }
-
-  /** 删除一条队列记录(仅终态),返回是否删除成功。 */
-  deleteQueueEntry(id: string): boolean {
-    return this.db.deleteQueueEntry(id)
-  }
-
   /** 读取指定工作区的本地记忆。 */
   memory(path: string): WorkspaceMemory {
     return this.config.workspaceMemories[path] ?? { enabled: false, summary: '', conventions: '', commands: '', notes: '', updatedAt: 0 }
-  }
-
-  /** 保存指定工作区的本地记忆。 */
-  setMemory(path: string, memory: WorkspaceMemory): void {
-    this.config.workspaceMemories = { ...this.config.workspaceMemories, [path]: { ...memory, updatedAt: Date.now() } }
-    this.save()
-  }
-
-  /** 删除指定工作区的本地记忆。 */
-  clearMemory(path: string): void {
-    const memories = { ...this.config.workspaceMemories }
-    delete memories[path]
-    this.config.workspaceMemories = memories
-    this.save()
   }
 
   /** 任务调度队列(按创建时间排序,活跃项在前;SQLite)。 */

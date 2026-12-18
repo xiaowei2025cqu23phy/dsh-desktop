@@ -144,7 +144,7 @@ function botHealthLines(qqBot: QQBotAdapter | null, telegramBot: TelegramBotAdap
       const scope = q.restricted ? '仅服务白名单用户' : '白名单留空:所有能发消息给机器人的人都会被服务'
       lines.push(`🤖 QQ 机器人:✓ 已连接${q.readyAt !== null ? `(${fmt(q.readyAt)})` : ''}(${scope})`)
     } else {
-      lines.push('🤖 QQ 机器人:⚠️ 未连接(见下方最近失败;仍无头绪看服务日志)')
+      lines.push('🤖 QQ 机器人:⚠️ 未连接，请查看最近失败记录或「诊断与支持」')
     }
     if (q.lastError !== null) {
       lines.push(`  ⚠️ 最近失败(${q.lastError.action}):${q.lastError.detail.slice(0, 120)}`)
@@ -219,9 +219,6 @@ if (!gotLock) {
     // 审批/提问等交互帧转发给命令核心，应答由同一连接的 $events/result 关联。
     events.subscribe((frame) => {
       commands.handleInteractionFrame(frame)
-      // 会话事件到达 → 用量统计必然变化,丢掉缓存的报表。否则用户刚跑完一轮,
-      // 状态栏 token 数最多要 30 秒后才更新(缓存是为挡住 10 秒轮询加的重查询)。
-      commands.invalidateUsageReport()
       const payload = frame.payload !== null && typeof frame.payload === 'object' ? frame.payload as Record<string, unknown> : {}
       if (frame.method === 'approval/requested') notifications.show('approval', '需要审批', `会话 ${String(payload.sessionId ?? '').slice(0, 16)} 等待工具审批`)
       if (frame.method === 'question/requested') notifications.show('question', '需要回答', `会话 ${String(payload.sessionId ?? '').slice(0, 16)} 等待你的选择`)

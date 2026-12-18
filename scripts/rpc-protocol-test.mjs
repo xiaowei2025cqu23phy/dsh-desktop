@@ -40,6 +40,8 @@ assert.deepEqual(toWirePayload('settings/replace', { ns: 'agent-default-model', 
   { args: { ns: 'agent-default-model', section: { provider: 'x', model: 'y' } } })
 const prompt = { sessionId, mode: 'steer', content: [], requestId: 'supplied' }
 assert.deepEqual(toWirePayload('session/prompt', prompt), { args: { request: prompt } })
+const queued = { sessionId, content: [{ type: 'text', text: '继续' }], requestId: 'mobile' }
+assert.deepEqual(toWirePayload('session/prompt', queued), { args: { request: { ...queued, mode: 'queue' } } })
 const generated = toWirePayload('session/prompt', { sessionId }).args.request
 assert.ok('requestId' in generated && typeof generated.requestId === 'string')
 assert.match(generated.requestId, /^[\da-f-]{36}$/)
@@ -147,6 +149,8 @@ wss.on('connection', (socket, req) => {
       send({ type: 'snapshot', cursor, records: [record(cursor)], hasMore: true })
       send(record(cursor + 1))
       send(record(cursor + 1))
+      send({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'reply-' + connections, index: 0,
+        chunk: { type: 'text-delta', text: '手机增量' } } })
     }
   })
 })
@@ -190,8 +194,13 @@ try {
   const frames = []
   const statuses = []
   const stop = client.openMux((f) => { frames.push(f) }, (connected) => statuses.push(connected))
-  const seqs = () => frames.filter(f => f.method === 'session/event').map(f => f.payload.event.seq)
-  await until('首个增量', () => seqs().length > 0)
+  const events = () => frames.filter(f => f.method === 'session/event')
+  const seqs = () => events().map(f => f.payload.event.seq).filter(seq => seq !== undefined)
+  const chunks = () => events().filter(f => f.payload.event.type === 'assistant/chunk')
+  await until('首个增量', () => chunks().length > 0)
+  assert.equal(chunks()[0].rpcId, 'reply-1:0')
+  assert.equal(chunks()[0].payload.event.seq, undefined)
+  assert.equal(chunks()[0].payload.event.data.chunk.text, '手机增量')
   assert.deepEqual(seqs(), [4])
   const approval = frames.find(f => f.method === 'approval/requested')
   assert.equal(approval.payload.approvalId, 'a1')
@@ -203,7 +212,8 @@ try {
   assert.deepEqual((await client.rpc('workspace.list')).archivedSessionIds, [sessionId])
   await until('取消临时工作区流', () => cancelled.length === 1)
   for (const socket of wss.clients) socket.terminate()
-  await until('重连补发', () => seqs().includes(8))
+  await until('重连补发', () => seqs().includes(8) && chunks().length === 2)
+  assert.equal(chunks()[1].rpcId, 'reply-2:0')
   assert.deepEqual(statuses, [true, false, true])
   assert.deepEqual(seqs(), [4, 5, 6, 7, 8])
   assert.equal(requests.filter(r => r.method === 'session/events').length, 1)

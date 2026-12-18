@@ -16,7 +16,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 const root = resolve(import.meta.dirname, '..')
 const require = createRequire(import.meta.url)
 // 始终编译工作树中的主进程代码，避免用过期 dist 验证另一份协议实现。
-execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json'], {
+const node = process.versions.electron ? process.env.DSH_TEST_NODE : process.execPath
+assert.ok(node)
+execFileSync(node, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json'], {
   cwd: root, windowsHide: true, stdio: 'inherit',
 })
 const { HarnessManager } = require('../dist/main/harness.js')
@@ -38,10 +40,13 @@ function command() {
   const pkg = JSON.parse(readFileSync(join(dirname(bin), '..', 'package.json'), 'utf8'))
   assert.equal(pkg.name, '@deepseek-ai/dsh')
   assert.equal(pkg.version, HARNESS_VERSION)
-  return `"${process.execPath}" "${bin}" web --port 0 --no-open`
+  return `"${node}" "${bin}" web --port 0 --no-open`
 }
 
 const template = command()
+// --live 的临时目录位于外层测试创建的独立用户目录中，Windows 要等 Electron 退出后才能删除它。
+const cleanupByParent = !!process.versions.electron
+if (cleanupByParent) assert.equal(resolve(tmpdir()), resolve(process.env.DSH_PWA_TEST_DIR))
 const temp = mkdtempSync(join(tmpdir(), 'dsh-desktop-contract-'))
 const home = join(temp, 'home')
 const cwd = join(temp, 'workspace')
@@ -112,7 +117,10 @@ const remote = {
   expiresAt: null, approvedDevices: [], blacklistedDevices: [], presetWorkspaceRoots: [],
 }
 const gateway = new RemoteGateway({
-  get: () => ({ remote }),
+  get: () => ({
+    remote, chatSessions: {},
+    appearance: { phone: { path: null }, window: { path: null, position: { x: .5, y: .5 } } },
+  }),
   update: (_section, patch) => Object.assign(remote, patch),
   appendAudit: () => {},
 }, harness, hub, commands)
@@ -220,6 +228,8 @@ try {
   const message = history.events.find(r => r.event.type === 'assistant/message')
   assert.equal(message.event.data.message.content[0].text, 'hello contract')
   assert.equal(message.event.data.usage.inputTokens, 7)
+  const report = await commands.usageReport()
+  assert.equal(report.tokens.input, 7, '最终消息的用量只计入一次')
   assert.ok(events().some(e => e.seq === message.event.seq && e.type === 'assistant/message'))
   assert.equal(activities.get('activity-live-' + sessionId)?.status, 'completed')
   const exported = await commands.exportSession(sessionId)
@@ -240,6 +250,10 @@ try {
   })
   const catalog = await (await post('/rpc', { method: 'models.catalog', payload: {} })).json()
   assert.deepEqual(catalog.value.default, selection)
+  assert.equal((await fetch(url + '/rpc', { method: 'POST' })).status, 401)
+  const mobileExport = await (await post('/action', { action: 'session.export', sessionId })).json()
+  assert.ok(mobileExport.ok)
+  assert.equal(mobileExport.markdown, exported.markdown)
   for (const method of ['settings.describe', 'credentials.set', '$events.result']) {
     assert.equal((await post('/rpc', { method, payload: {} })).status, 403)
   }
@@ -267,6 +281,20 @@ try {
   await reader.cancel()
   assert.ok(buffer.includes('"method":"question/requested"'))
   assert.ok(!buffer.includes(harness.getLaunchToken()))
+  // 已用的票不再有效，重连后仍然能在对应的聊天中回答未决问题。
+  assert.equal((await fetch(url + '/events?ticket=' + ticket)).status, 401)
+  const nextTicket = await (await post('/events/ticket')).json()
+  const resumed = await fetch(url + '/events?ticket=' + nextTicket.ticket, { signal: AbortSignal.timeout(15000) })
+  assert.equal(resumed.status, 200)
+  const resumedReader = resumed.body.pipeThrough(new TextDecoderStream()).getReader()
+  let replay = ''
+  while (!replay.includes(question.rpcId)) {
+    const { value, done } = await resumedReader.read()
+    assert.equal(done, false)
+    replay += value
+  }
+  await resumedReader.cancel()
+  assert.ok(replay.includes('"method":"question/requested"'))
   const answer = { answers: [{ id: 'q1', selected: ['OK'] }] }
   const receipt = await (await post('/respond', {
     type: 'client-response', rpcId: question.rpcId, result: { ok: true, value: { sessionId, answer } },
@@ -289,6 +317,14 @@ try {
   const seqs = events().map(e => e.seq).filter(seq => typeof seq === 'number')
   assert.deepEqual(seqs, [...new Set(seqs)].sort((a, b) => a - b))
   console.log('✓ 运行中 cancel、aborted、活动收尾和事件序号去重')
+
+  // --live 由 check-ui.mjs 在独立 Electron 配置中启动，访问的仍是本测试刚建立的回环网关。
+  if (process.versions.electron) {
+    const { exerciseLivePhone } = await import('./phone-browser.mjs')
+    await exerciseLivePhone(require('electron').BrowserWindow, {
+      origin: new URL(url).origin, token: remote.token, title, gateway, reply: kind => { nextReply = kind },
+    })
+  }
 
   const token = harness.getLaunchToken()
   await harness.restart()
@@ -313,9 +349,9 @@ try {
   await harness.stop()
   model.closeAllConnections()
   model.close()
-  rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
+  if (!cleanupByParent) rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
 }
 assert.equal(harness.status().state, 'stopped')
 assert.equal(harness.baseUrl(), '')
 assert.equal(harness.getLaunchToken(), null)
-console.log('✓ 服务已停止，临时数据已清理')
+console.log(cleanupByParent ? '✓ 服务已停止' : '✓ 服务已停止，临时数据已清理')

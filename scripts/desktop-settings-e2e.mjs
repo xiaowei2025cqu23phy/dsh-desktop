@@ -34,6 +34,7 @@ function runIsolated() {
     }
     Object.assign(env, {
       DSH_HOME: home, DSH_AGENTS_HOME: join(dir, 'agents'), DSH_SETTINGS_TEST_DIR: dir,
+      DSH_TEST_SCREENSHOTS: process.env.DSH_TEST_SCREENSHOTS ?? '',
       USERPROFILE: dir, HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir,
     })
     const result = spawnSync(String(require('electron')), [filename], {
@@ -83,6 +84,13 @@ async function exercise(app, dir) {
   require('../dist/main/index.js')
   await app.whenReady()
   assert.equal(app.getPath('userData'), join(dir, 'DeepSeek Harness Desktop-dev'))
+  const snapshot = async name => {
+    const out = process.env.DSH_TEST_SCREENSHOTS
+    if (!out) return
+    mkdirSync(out, { recursive: true })
+    await delay(350)
+    writeFileSync(join(out, name + '.png'), (await host.capturePage()).toPNG())
+  }
   const desktop = code => host.executeJavaScript(code, true)
   const web = code => guest.executeJavaScript(code, true)
   const click = id => desktop(`document.getElementById('${id}').click()`)
@@ -96,7 +104,9 @@ async function exercise(app, dir) {
       if (status?.state === 'error') throw new Error(status.error)
       return guest && !guest.isLoading() && guest.getURL().startsWith('http://127.0.0.1:')
     }, 22 * 60_000)
-    assert.equal(await visible('harness-view'), false)
+    assert.equal(await visible('harness-view'), true)
+    assert.equal(await desktop('document.querySelector("#main-nav, #view-workbench, #view-workspaces, #topbar-status, #activity-detail")'), null)
+    assert.equal(await visible('pet-canvas'), false)
     assert.equal(await guest.executeJavaScript('typeof window.dshDesktop'), 'undefined')
     for (const call of ['open("usage")', 'setEnabled("updates", true)']) {
       const error = await guest.executeJavaScript(`(async () => {
@@ -108,32 +118,25 @@ async function exercise(app, dir) {
     const before = await web('window.dshDesktopSettings.read()')
     assert.deepEqual(Object.keys(before).sort(), ['notifications', 'screensaver', 'updates'])
     await until('官方设置入口', () => web('!!document.querySelector(\'[data-slot="sidebar.settings"]\')'), 90000)
+    await until('会话页完成加载', async () => !(await visible('view-error')))
+    await snapshot('desktop')
     await desktop('document.getElementById("btn-drawer").dispatchEvent(new MouseEvent("click", { shiftKey: true }))')
     assert.equal(await visible('drawer-nav'), true)
     await escape()
     assert.equal(await visible('drawer'), false)
     await click('btn-drawer')
     await until('桌面端设置分区', () => web(`!!${section}`))
-    await until('顶栏收到导航确认并切到会话页', () => visible('harness-view'))
+    await until('会话保持可见', () => visible('harness-view'))
     assert.equal(await visible('drawer'), false)
     const labels = await web('Array.from(document.querySelectorAll(\'[data-shortcut-modal="settings"] nav button\'), b => b.textContent)')
     assert.match(labels.at(-1), /桌面端|Desktop/)
     assert.ok(labels.some(name => /模型|Models/.test(name)))
-    assert.equal(await web(`${section}.querySelectorAll('.dds-open').length`), 13)
+    assert.equal(await web(`${section}.querySelectorAll('.dds-open').length`), 12)
     await until('开关就绪', () => web(`${section}.querySelectorAll('[role="switch"]').length === 3`))
     console.log('✓ 官方设置导航和顶栏直达', labels.join(' / '))
-    await click('nav-workspaces')
-    assert.equal(await visible('harness-view'), false)
-    await until('工作区状态读取完成', async () => {
-      const text = await desktop('document.getElementById("workspace-list").textContent')
-      assert.doesNotMatch(text, /加载失败/)
-      return text !== '加载中…'
-    }, 130000)
-    await click('nav-session')
-    assert.equal(await visible('harness-view'), true)
-
+    await snapshot('settings')
     const rows = ['wallpaper', 'screensaver', 'notifications', 'usage', 'remote', 'qq', 'telegram',
-      'webhook', 'harness', 'backup', 'diagnostics', 'logs', 'updates']
+      'webhook', 'harness', 'backup', 'diagnostics', 'updates']
     const controls = { screensaver: 'ss-enabled', notifications: 'notify-enabled', updates: 'upd-autocheck' }
     for (const [index, panel] of rows.entries()) {
       const row = `${section}.querySelectorAll('.dds-row')[${index}]`
@@ -148,7 +151,19 @@ async function exercise(app, dir) {
       await until('面板 ' + panel, () => desktop(`!document.getElementById('drawer').classList.contains('hidden')`))
       assert.equal(await visible('drawer-nav'), false)
       assert.deepEqual(await desktop(`Array.from(document.querySelectorAll('#drawer > .panel:not(.drawer-panel-hidden)'), item => item.dataset.desktopPanel)`), [panel])
+      if (panel === 'harness') {
+        assert.equal(await visible('log-view'), false)
+        await desktop('document.querySelector("#harness-logs summary").click()')
+        await until('按需读取服务日志', () => desktop('!!document.getElementById("log-view").textContent'))
+        assert.equal(await visible('log-view'), true)
+        assert.equal(await visible('btn-export-logs'), true)
+        assert.equal(await visible('btn-restart'), true)
+        await click('btn-refresh-logs')
+      }
       if (panel === 'wallpaper') {
+        await click('pet-enabled')
+        assert.ok(await desktop('!document.getElementById("pet-canvas").classList.contains("hidden")'))
+        await click('pet-enabled')
         // 仅在临时 Electron 进程用项目图标代替文件选择对话框，真实编辑器不写入壁纸。
         const { dialog } = require('electron')
         const original = dialog.showOpenDialog
@@ -177,7 +192,7 @@ async function exercise(app, dir) {
       }
     }
     assert.deepEqual(await web('window.dshDesktopSettings.read()'), before)
-    console.log('✓ 13 个面板精确跳转与返回，3 个开关写入和本地读回')
+    console.log('✓ 12 个面板精确跳转与返回，3 个开关写入和本地读回')
     // 只在临时 userData 里占用原子保存的临时路径，验证失败不会被当成成功。
     const blocked = join(app.getPath('userData'), 'config.json.tmp')
     const toggle = `${section}.querySelector('[role="switch"]')`
@@ -195,9 +210,10 @@ async function exercise(app, dir) {
     } finally { rmdirSync(blocked) }
     await click('btn-drawer-close')
     console.log('✓ 写入失败提示与回滚、Shift 备用入口、遮罩和 Esc 逐层返回')
-    await click('btn-ob-goto-model')
-    await until('首启引导进入模型设置', () => web(`/模型|Models/.test(document.querySelector('[data-shortcut-modal="settings"] nav [aria-current]')?.textContent)`))
-    console.log('✓ 官方模型设置仍可用，首启不再跳到旧抽屉')
+    await until('空目录配置模型按钮', () => visible('btn-configure-model'))
+    await click('btn-configure-model')
+    await until('空目录进入模型设置', () => web(`/模型|Models/.test(document.querySelector('[data-shortcut-modal="settings"] nav [aria-current]')?.textContent)`))
+    console.log('✓ 官方模型设置仍可用，空目录直达官方模型设置')
     // 模拟本次文档内插件已卸载，验证未注册回调时顶栏仍可打开本地设置。
     await web('window.dshDesktopSettings.onNavigate(() => true)()')
     await click('btn-drawer')

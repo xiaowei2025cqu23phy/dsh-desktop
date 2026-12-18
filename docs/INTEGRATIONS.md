@@ -8,12 +8,12 @@ This guide shows how to hook any device or service into dsh-desktop remote contr
 ## 0. 准备 / Prerequisites
 
 **中文**
-1. 桌面端「设置 → 远程访问」勾选启用,记下:局域网地址(如 `http://192.168.1.5:3082`)、端口、**访问令牌**。
+1. 桌面端「设置 → 桌面端 → 手机访问 (PWA)」勾选启用,记下:局域网地址(如 `http://192.168.1.5:3082`)、端口、**访问令牌**。
 2. 端点:`POST /api/command`,请求头 `Authorization: Bearer <令牌>`,JSON 体 `{"text":"<指令>"}`。
 3. 支持的指令与 QQ/Telegram 相同:状态 / 会话 / 工作区 / 任务 / 进入(对话模式)/ 进展 / 停止 / 打开 / 模型 / 退出。
 
 **English**
-1. In the desktop app, enable **Settings → Remote Access** and note: the LAN address (e.g. `http://192.168.1.5:3082`), the port, and the **access token**.
+1. In the desktop app, enable **Settings → Desktop → Mobile access (PWA)** and note: the LAN address (e.g. `http://192.168.1.5:3082`), the port, and the **access token**.
 2. Endpoint: `POST /api/command` with header `Authorization: Bearer <token>` and JSON body `{"text":"<command>"}`.
 3. Supported commands are the same as QQ/Telegram: 状态(status) / 会话(sessions) / 工作区(workspaces) / 任务(run) / 进入(chat mode) / 进展(progress) / 停止(cancel) / 打开(open) / 模型(models) / 退出(exit).
 
@@ -174,7 +174,7 @@ Then use it in automations/scripts: `service: rest_command.dsh_command` with `co
 ## 安全提示 / Security Notes
 
 **中文**
-- 令牌等同于电脑控制权,请勿泄露;在「设置 → 远程访问」可随时重新生成(旧令牌立即失效)。
+- 令牌等同于电脑控制权,请勿泄露;在「设置 → 桌面端 → 手机访问 (PWA)」可随时重新生成(旧令牌立即失效)。
 - **有效令牌即访问权**:`/api/command`、`/api/rpc`、`/api/respond` 都只校验令牌 + 来源是否为可信局域网地址,通过即直接执行,没有额外的确认环节。脚本/钉钉/飞书等拿到令牌即可直接发指令。换句话说,**任何拿到令牌的人都能远程操控这台电脑**——不要把令牌写进会泄露的脚本、CI 变量或公开仓库。
 - 因此真正的安全边界只有两条:**仅可信局域网可达**(只服务回环与 10.x / 172.16-31.x / 192.168.x 私网地址)与**令牌保密**。
 - 控制权在桌面端:可一键**暂停**全部连接(立即断开已建立的连接)、对单个设备**暂停/拉黑**(被拉黑或已暂停的设备令牌正确也拒绝),锁屏/睡眠自动暂停(可在设置关闭)。
@@ -184,7 +184,7 @@ Then use it in automations/scripts: `service: rest_command.dsh_command` with `co
 - Webhook 端点与手机 PWA 共用同一端口与令牌,关闭「远程访问」即同时关闭。
 
 **English**
-- The token equals control of your PC — never leak it; regenerate it anytime in **Settings → Remote Access** (the old one stops working immediately).
+- The token equals control of your PC — never leak it; regenerate it anytime in **Settings → Desktop → Mobile access (PWA)** (the old one stops working immediately).
 - **A valid token is the only access decision**: `/api/command`, `/api/rpc` and `/api/respond` check the token plus a trusted-LAN source address and then run the request directly — there is no extra confirmation step. A script / DingTalk / Feishu bridge holding the token can send commands immediately. In other words, **anyone holding the token can drive this PC** — never put it in a script, CI variable or public repo that might leak.
 - The real boundaries are therefore just two: **LAN-only reachability** (loopback and 10.x / 172.16-31.x / 192.168.x private addresses only) and **token secrecy**.
 - Control stays on the desktop: **pause every connection** at once (established connections drop immediately), pause/blacklist an individual device (a paused or blacklisted device is rejected even with a valid token), auto-pause on lock/sleep (can be disabled in settings).

@@ -14,7 +14,7 @@ const token = process.env.GATEWAY_TOKEN || ''
 if (token === '') {
   console.error('缺少访问令牌 —— 本脚本是集成测试,需要运行中的桌面端且远程访问已启用。')
   console.error('用法:GATEWAY_TOKEN=xxx node scripts/gateway-fs-test.mjs [baseUrl]')
-  console.error('  令牌在桌面端「设置 → 远程访问」里查看。')
+  console.error('  令牌在桌面端「设置 → 桌面端 → 手机访问 (PWA)」里查看。')
   console.error(`  当前 baseUrl = ${base}`)
   process.exit(2)
 }

@@ -1,160 +1,167 @@
-/**
- * PWA 端纯工具:不持有状态、不碰业务逻辑,方便单测与被各模块复用。
- *
- * 说明:原本这些函数定义在 app.ts 的 IIFE 里。拆分后由 esbuild 打包成单个 IIFE,
- * 模块间共享同一个闭包,行为与拆分前一致。
- */
+/** DOM 辅助方法和不依赖第三方库的 Markdown 子集。 */
+export function $<T extends HTMLElement = HTMLElement>(id: string): T {
+  const element = document.getElementById(id)
+  if (!element) throw new Error('找不到页面元素 #' + id)
+  return element as T
+}
 
-type AnyRecord = Record<string, unknown>
+export function element<K extends keyof HTMLElementTagNameMap>(
+  tag: K, className: string, text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag)
+  node.className = className
+  if (text) node.textContent = text
+  return node
+}
 
-/**
- * 按 id 取元素(宽松类型:$ 返回 any,历史代码逐步收紧中)。
- *
- * 放在 util 里供各模块共用 —— 拆分前它是 app.ts 顶部的局部 var,拆分后如果每个模块
- * 各自复制一份,就会出现"某个模块的 $ 行为被改而其它模块没跟上"的经典漂移。
- */
-export function $ (id: string): any { return document.getElementById(id) }
+export function icon(name: string): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  const use = document.createElementNS(ns, 'use')
+  use.setAttribute('href', '#i-' + name)
+  svg.setAttribute('aria-hidden', 'true')
+  svg.appendChild(use)
+  return svg
+}
 
-export const S = {
-  isRecord: function (v: unknown): v is AnyRecord {
-    return v !== null && typeof v === 'object' && !Array.isArray(v)
-  },
-  /** 从内容块提取文本与图片(排除思维链/推理块,对话里只显示答案)。 */
-  blocksParts: function (blocks: unknown): { text: string; images: Array<AnyRecord> } {
-    let text = ''
-    const images: Array<AnyRecord> = []
-    if (Array.isArray(blocks)) {
-      for (let i = 0; i < blocks.length; i++) {
-        const b = blocks[i]
-        if (!S.isRecord(b)) continue
-        // 推理/思维链块不显示(不占屏),仅保留文本与图片。
-        if (b.type === 'reasoning' || b.type === 'thinking' || b.type === 'reasoning-text') continue
-        let innerText = ''
-        if (typeof b.text === 'string') innerText = b.text
-        else if (typeof b.content === 'string') innerText = b.content
-        else if (Array.isArray(b.content)) {
-          const inner = S.blocksParts(b.content)
-          innerText = inner.text
-          for (let k = 0; k < inner.images.length; k++) images.push(inner.images[k])
+export function toast(message: string, error = false): void {
+  const host = document.querySelector('dialog[open] .feedback') ?? $('toast-host')
+  const node = element('div', error ? 'toast error' : 'toast', message)
+  host.replaceChildren(node)
+  setTimeout(() => node.remove(), 3600)
+}
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+export interface ImagePart {
+  attachment?: Record<string, unknown>
+  dataUrl?: string
+  mediaType?: string
+  name?: string
+}
+
+export function blocksParts(blocks: unknown): { text: string; images: ImagePart[] } {
+  if (typeof blocks === 'string') return { text: blocks, images: [] }
+  const text: string[] = []
+  const images: ImagePart[] = []
+  if (Array.isArray(blocks)) {
+    for (const block of blocks) {
+      if (!isRecord(block) || block.type === 'reasoning' || block.type === 'thinking' || block.type === 'reasoning-text') continue
+      if (block.type === 'image') {
+        const ref = block.attachment
+        if (isRecord(ref) && typeof ref.attachmentId === 'string') {
+          images.push({ attachment: ref, name: String(ref.name ?? '图片'), mediaType: String(ref.mediaType ?? 'image/png') })
+        } else if (typeof block.data === 'string' && block.data) {
+          const dataUrl = block.data.startsWith('data:') ? block.data : 'data:image/png;base64,' + block.data
+          if (/^data:image\/(?:png|jpe?g|gif|webp|avif);base64,/i.test(dataUrl)) images.push({ dataUrl })
         }
-        if (innerText !== '') text += (text === '' ? '' : '\n') + innerText
-        if (b.type === 'image') {
-          const attachment = b.attachment
-          if (S.isRecord(attachment) && typeof attachment.attachmentId === 'string') {
-            images.push({
-              attachment,
-              attachmentId: attachment.attachmentId,
-              mediaType: typeof attachment.mediaType === 'string' ? attachment.mediaType : 'image/png',
-              name: typeof attachment.name === 'string' ? attachment.name : '',
-            })
-          } else if (typeof b.data === 'string' && b.data !== '') {
-            images.push({ dataUrl: b.data.indexOf('data:') === 0 ? b.data : 'data:image/png;base64,' + b.data })
-          }
-        }
+      } else if (typeof block.text === 'string') text.push(block.text)
+      else if (block.content) {
+        const part = blocksParts(block.content)
+        if (part.text) text.push(part.text)
+        images.push(...part.images)
       }
     }
-    return { text: text, images: images }
-  },
-  escapeHtml: function (t: unknown): string {
-    return String(t)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;')
-  },
-  toast: function (msg: string, kind?: string): void {
-    toast(msg, kind)
-  },
+  }
+  return { text: text.join('\n'), images }
 }
 
-/** 轻提示。需要 toast 宿主元素,故按 id 查找(与拆分前一致)。 */
-export function toast(msg: string, kind?: string): void {
-  const host = document.getElementById('toast-host')
-  if (host === null) return
-  const el = document.createElement('div')
-  el.className = 'toast ' + (kind === 'error' ? 'toast-error' : kind === 'ok' ? 'toast-ok' : '')
-  el.textContent = msg
-  host.appendChild(el)
-  setTimeout(function () {
-    el.classList.add('toast-hide')
-    setTimeout(function () { el.remove() }, 300)
-  }, 3200)
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 }
 
-/**
- * 极小 markdown 渲染器(agent 输出常见语法)。
- *
- * 为什么不用现成库:手机端产物要保持单文件、无依赖(见 scripts/build-remote.mjs),
- * 为几百字节的语法引入一个 parser 不划算。这里只覆盖实际会遇到的子集:
- * 围栏代码块 / 标题 / 无序与有序列表 / 引用 / 表格 / 分割线 / 行内代码与粗斜体 / 链接。
- *
- * 顺序很重要(旧实现在这一点上是错的):
- * 1. 先把整个文本转义,HTML 结构一律由本函数生成,不信任输入;
- * 2. **先把代码区提出来存成占位符**——否则后续的行内替换会改到代码内容
- *    (旧实现就出现过 `**` 与反引号替换把已生成的标签内部一起改掉);
- * 3. 再做块级(标题/列表/引用/表格),最后做行内;
- * 4. 最后回填代码块(此时它已是 <pre> 片段,不再参与替换)。
- */
+// 每段只走一次行内匹配。代码和链接不再经过强调替换，原始 HTML 一律转义。
+function inline(value: string): string {
+  return escapeHtml(value).replace(
+    /`([^`\n]+)`|\[([^\]\n[]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|~~([^~\n]+)~~/g,
+    (_match, code, label, url, strong, em, del) => {
+      if (code) return '<code>' + code + '</code>'
+      if (url) return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + '</a>'
+      if (strong) return '<strong>' + strong + '</strong>'
+      if (em) return '<em>' + em + '</em>'
+      return '<del>' + del + '</del>'
+    },
+  )
+}
+
+/** 按行处理块元素。尚未闭合的流式围栏直接显示代码，避免先解析成普通 Markdown。 */
 export function renderMarkdown(src: unknown): string {
-  const escaped = S.escapeHtml(String(src ?? ''))
-  const codeBlocks: string[] = []
-  // 占位符用不合法的字符序列,确保不会与正文冲突(输入已被转义,不含 \u0000)。
-  const placeholder = (i: number): string => `\u0000CODE${i}\u0000`
+  const lines = String(src ?? '').replace(/\r\n?/g, '\n').split('\n')
+  const html: string[] = []
+  const paragraph: string[] = []
+  const flush = (): void => {
+    if (paragraph.length) html.push('<p>' + paragraph.splice(0).map(inline).join('<br />') + '</p>')
+  }
+  const cells = (row: string): string[] => row.trim().slice(1, -1).split('|').map(cell => cell.trim())
+  const list = /^\s*([-+*]|\d+\.)\s+(.+)$/
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i++]
+    const fence = /^\s*```\s*([\w+#.-]*)[^\n]*$/.exec(line)
+    const heading = /^(#{1,6})\s+(.+)$/.exec(line)
+    const item = list.exec(line)
+    if (!line.trim()) { flush(); continue }
+    if (fence) {
+      flush()
+      const code: string[] = []
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) code.push(lines[i++])
+      i++
+      const lang = fence[1] ? ' lang-' + fence[1].toLowerCase() : ''
+      html.push('<pre class="md-code' + lang + '"><code>' + escapeHtml(code.join('\n')) + '</code></pre>')
+    } else if (heading) {
+      flush()
+      const tag = 'h' + Math.min(6, heading[1].length + 1)
+      html.push('<' + tag + '>' + inline(heading[2]) + '</' + tag + '>')
+    } else if (/^(?:---|\*\*\*|___)\s*$/.test(line)) {
+      flush()
+      html.push('<hr />')
+    } else if (line.startsWith('>')) {
+      flush()
+      const quote = [line]
+      while (lines[i]?.startsWith('>')) quote.push(lines[i++])
+      html.push('<blockquote>' + quote.map(row => inline(row.replace(/^>\s?/, ''))).join('<br />') + '</blockquote>')
+    } else if (item) {
+      flush()
+      const ordered = /^\d/.test(item[1])
+      const tag = ordered ? 'ol' : 'ul'
+      html.push('<' + tag + '><li>' + inline(item[2]) + '</li>')
+      while (i < lines.length) {
+        const next = list.exec(lines[i])
+        if (!next || /^\d/.test(next[1]) !== ordered) break
+        html.push('<li>' + inline(next[2]) + '</li>')
+        i++
+      }
+      html.push('</' + tag + '>')
+    } else if (/^\|.*\|\s*$/.test(line) && /^\|.*\|\s*$/.test(lines[i]) &&
+        cells(lines[i]).every(cell => /^:?-+:?$/.test(cell))) {
+      flush()
+      i++
+      html.push('<table class="md-table"><thead><tr>' + cells(line).map(c => '<th>' + inline(c) + '</th>').join('') + '</tr></thead><tbody>')
+      while (i < lines.length && /^\|.*\|\s*$/.test(lines[i])) {
+        html.push('<tr>' + cells(lines[i++]).map(c => '<td>' + inline(c) + '</td>').join('') + '</tr>')
+      }
+      html.push('</tbody></table>')
+    } else paragraph.push(line)
+  }
+  flush()
+  return html.join('')
+}
 
-  // 1) 围栏代码块(含语言标注)
-  let text = escaped.replace(/```([a-zA-Z0-9+#._-]*)\r?\n([\s\S]*?)```/g, (_m, lang: string, code: string) => {
-    const cls = lang !== '' ? ` class="md-code lang-${lang.toLowerCase()}"` : ' class="md-code"'
-    codeBlocks.push(`<pre${cls}><code>${code.replace(/\r?\n$/, '')}</code></pre>`)
-    return placeholder(codeBlocks.length - 1)
-  })
-  // 未闭合的围栏(流式输出中途):按普通文本处理,不要吞掉后续内容。
-  text = text.replace(/```([a-zA-Z0-9+#._-]*)\r?\n([\s\S]*)$/g, (_m, lang: string, code: string) => {
-    const cls = lang !== '' ? ` class="md-code lang-${lang.toLowerCase()}"` : ' class="md-code"'
-    codeBlocks.push(`<pre${cls}><code>${code.replace(/\r?\n$/, '')}</code></pre>`)
-    return placeholder(codeBlocks.length - 1)
-  })
+export function showSheet(panel: HTMLElement, title: string): void {
+  const dialog = $<HTMLDialogElement>('sheet')
+  for (const section of dialog.querySelectorAll<HTMLElement>('.sheet-body > section')) section.hidden = section !== panel
+  $('sheet-title').textContent = title
+  dialog.querySelector('.feedback')?.replaceChildren()
+  dialog.showModal()
+  dialog.querySelector('.sheet-body')?.scrollTo(0, 0)
+}
 
-  // 2) 表格:每行以 | 开头、以 | 结尾,连续两行以上;第二行是分隔行时成表。
-  //    注意末尾不能写 [ \t]* —— 它会吃到行尾换行,导致第三行无法接续(只吃到两行)。
-  text = text.replace(/(?:^\|.*\|(?:\r?\n|$)){2,}/gm, (block: string) => {
-    const rows = block.trim().split(/\r?\n/)
-    const cells = (line: string): string[] => line.replace(/^\||\|$/g, '').split('|').map((c) => c.trim())
-    const isSeparator = (line: string): boolean => /^\|?[\s:|-]+\|?$/.test(line) && line.includes('-')
-    if (rows.length < 2 || !isSeparator(rows[1])) return block
-    const head = cells(rows[0]).map((c) => `<th>${c}</th>`).join('')
-    const body = rows.slice(2).map((r) => `<tr>${cells(r).map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')
-    return `<table class="md-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>\n`
-  })
-
-  // 3) 块级:标题 / 分割线 / 引用 / 列表
-  text = text
-    .replace(/^######[ \t]+(.+)$/gm, '<h6>$1</h6>')
-    .replace(/^#####[ \t]+(.+)$/gm, '<h5>$1</h5>')
-    .replace(/^####[ \t]+(.+)$/gm, '<h4>$1</h4>')
-    .replace(/^###[ \t]+(.+)$/gm, '<h4>$1</h4>')
-    .replace(/^##[ \t]+(.+)$/gm, '<h3>$1</h3>')
-    .replace(/^#[ \t]+(.+)$/gm, '<h2>$1</h2>')
-    .replace(/^(?:---|\*\*\*|___)[ \t]*$/gm, '<hr />')
-    .replace(/^&gt;[ \t]?(.*)$/gm, '<blockquote>$1</blockquote>')
-    .replace(/^[ \t]*[-*+][ \t]+(.+)$/gm, '<li>$1</li>')
-    .replace(/^[ \t]*\d+\.[ \t]+(.+)$/gm, '<li>$1</li>')
-  // 连续的 <li> 包进 <ul>(简单折叠,不做嵌套)
-  text = text.replace(/(?:<li>[\s\S]*?<\/li>\r?\n?)+/g, (block: string) => `<ul>${block.replace(/\r?\n/g, '')}</ul>`)
-  // 相邻 blockquote 合并
-  text = text.replace(/(?:<blockquote>[\s\S]*?<\/blockquote>\r?\n?)+/g, (block: string) => `<blockquote>${block.replace(/<\/?blockquote>/g, '').replace(/\r?\n/g, '<br />')}</blockquote>`)
-
-  // 4) 行内(此时代码块已不在 text 里)
-  text = text
-    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-    .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-
-  // 5) 段落与换行:空行分段,单换行 <br />
-  const html = text
-    .split(/\r?\n{2,}/)
-    .map((para) => (para.trim() === '' ? '' : /^<(h[2-6]|ul|ol|pre|blockquote|table|hr)/.test(para.trim()) ? para : `<p>${para.replace(/\r?\n/g, '<br />')}</p>`))
-    .join('')
-
-  // 6) 回填代码块
-  return html.replace(/\u0000CODE(\d+)\u0000/g, (_m, i: string) => codeBlocks[Number(i)] ?? '')
+export function closeSheet(): void {
+  $<HTMLDialogElement>('sheet').close()
 }

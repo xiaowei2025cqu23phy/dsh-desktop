@@ -14,7 +14,19 @@ function $id(id: string): HTMLElement {
 function input(id: string): HTMLInputElement { return $id(id) as HTMLInputElement }
 function select(id: string): HTMLSelectElement { return $id(id) as HTMLSelectElement }
 
-const S = window.DSHShared
+function toast(message: string, kind: 'info' | 'error' | 'ok' = 'info'): void {
+  const host = document.getElementById('toast-host')
+  if (host === null) return
+  const el = document.createElement('div')
+  el.className = `toast toast-${kind}`
+  el.textContent = message
+  host.appendChild(el)
+  setTimeout(() => {
+    el.classList.add('toast-hide')
+    setTimeout(() => el.remove(), 300)
+  }, 3600)
+}
+
 const API = window.dshDesktop
 
 interface HarnessConfigView {
@@ -26,7 +38,6 @@ interface HarnessConfigView {
   cwd: string | null
 }
 
-
 const STATE_LABEL: Record<string, string> = {
   idle: '未启动', running: '运行中',
   starting: '启动中…', stopping: '停止中…', stopped: '已停止', error: '错误',
@@ -37,7 +48,6 @@ let modelsInstance = ''
 let modelsRetryAt = 0
 let drawerReturnFocus: HTMLElement | null = null
 let settingsRequest = 0
-let logsTimer: ReturnType<typeof setInterval> | null = null
 let webviewWallpaperKey: string | null = null
 let webviewReloadTimer: ReturnType<typeof setTimeout> | null = null
 let webviewFailStreak = 0
@@ -150,35 +160,35 @@ async function refreshStatus(): Promise<void> {
   } catch {
     return
   }
-  $id('main-address').textContent = status.baseUrl
+  const running = status.state === 'running'
+  const busy = status.state === 'starting' || status.state === 'stopping'
+  $id('main-address').textContent = [STATE_LABEL[status.state], status.baseUrl].filter(Boolean).join(' · ')
+  const restart = $id('btn-restart') as HTMLButtonElement
+  restart.textContent = running ? '重启服务' : '启动服务'
+  restart.disabled = busy
+  $id('btn-open-webui').toggleAttribute('disabled', !running)
   // 桌面宠物:连接/运行状态驱动动画节奏。
   petBusy = status.state === 'running'
-  // 工作台概览:Harness 状态卡(顶栏已精简)。
-  const harnessStat = $id('stat-harness')
-  harnessStat.textContent = STATE_LABEL[status.state] ?? status.state
-  harnessStat.className = 'wb-stat-value wb-stat-value-sm' +
-    (status.state === 'running' ? ' stat-ok'
-      : status.state === 'error' ? ' stat-err'
-        : status.state === 'idle' || status.state === 'stopped' ? ' stat-dim' : ' stat-warn')
   const view = harnessView()
-  const active = status
   const modelSelect = select('model-select')
   // 官方设置保存供应商、密钥或默认模型时刷新顶栏，不重载会话页。
   const instance = status.state === 'running' ? [status.pid, status.baseUrl, status.modelsRevision].join('|') : ''
   if (!instance) {
     modelsInstance = ''
     modelSelect.disabled = true
+    modelSelect.hidden = false
+    $id('btn-configure-model').hidden = true
   } else if (instance !== modelsInstance || (modelSelect.disabled && Date.now() >= modelsRetryAt)) {
     modelsInstance = instance
     modelSelect.disabled = true
     void loadModels()
   }
 
-  if (active?.state === 'running' && active.baseUrl) {
-    const key = [active.pid, active.baseUrl].join('|')
+  if (running && status.baseUrl) {
+    const key = [status.pid, status.baseUrl].join('|')
     if (key !== viewInstance) {
       const url = await API.harness.webUiUrl().catch(() => null)
-      if (!url || new URL(url).origin !== active.baseUrl) return
+      if (!url || new URL(url).origin !== status.baseUrl) return
       viewInstance = key
       if (webviewReloadTimer !== null) clearTimeout(webviewReloadTimer)
       webviewReloadTimer = null
@@ -187,7 +197,7 @@ async function refreshStatus(): Promise<void> {
     } else {
       try {
         const current = view.getURL()
-        if (current && new URL(current).origin !== active.baseUrl) scheduleWebviewRetry()
+        if (current && new URL(current).origin !== status.baseUrl) scheduleWebviewRetry()
       } catch { /* webview 还没有完成首次导航 */ }
     }
   } else if (viewInstance !== '') {
@@ -196,9 +206,11 @@ async function refreshStatus(): Promise<void> {
     webviewReloadTimer = null
     view.src = 'about:blank'
   }
-  if (active?.state === 'error') {
-    const text = $id('view-error-text')
-    text.textContent = active.error ?? '未知错误'
+  if (!running) {
+    $id('view-title').textContent = 'Harness ' + STATE_LABEL[status.state]
+    $id('view-error-text').textContent = status.error ?? ''
+    $id('btn-retry').textContent = '启动服务'
+    $id('btn-retry').hidden = busy
     $id('view-error').classList.remove('hidden')
   }
 }
@@ -212,7 +224,7 @@ async function loadModels(): Promise<void> {
     result = await API.models.list()
   } catch (error) {
     if (instance !== modelsInstance) return
-    S.toast(`读取模型失败:${error instanceof Error ? error.message : String(error)}`, 'error')
+    toast(`读取模型失败:${error instanceof Error ? error.message : String(error)}`, 'error')
     return
   } finally {
     // 空目录可能在内嵌页面配置后变为可用，无需每次刷新状态都读取目录。
@@ -221,12 +233,11 @@ async function loadModels(): Promise<void> {
   if (instance !== modelsInstance) return
   const modelSelect = select('model-select')
   const previous = modelSelect.value
-  modelSelect.innerHTML = ''
-  if (result.groups.length === 0) {
-    const option = document.createElement('option')
-    option.value = ''
-    option.textContent = '请到会话页的「设置 → 模型」添加模型'
-    modelSelect.appendChild(option)
+  modelSelect.replaceChildren()
+  const empty = !result.groups.some(group => group.models.length > 0)
+  modelSelect.hidden = empty
+  $id('btn-configure-model').hidden = !empty
+  if (empty) {
     modelSelect.disabled = true
     return
   }
@@ -258,191 +269,13 @@ async function applyModelSelection(): Promise<void> {
   const [provider, model] = value.split('|')
   try {
     await API.models.setDefault(provider, model)
-    S.toast(`默认模型已切换:${provider} / ${model}`, 'ok')
+    toast(`默认模型已切换:${provider} / ${model}`, 'ok')
   } catch (error) {
-    S.toast(`切换失败:${error instanceof Error ? error.message : String(error)}`, 'error')
+    toast(`切换失败:${error instanceof Error ? error.message : String(error)}`, 'error')
   }
 }
 
 // ---- 设置抽屉 ----
-
-async function loadActivities(): Promise<void> {
-  const host = $id('activity-list')
-  try {
-    const items = await API.activity.list()
-    host.textContent = ''
-    if (items.length === 0) {
-      host.textContent = '暂无活动。'
-      return
-    }
-    items.slice(0, 30).forEach((item) => {
-      const row = document.createElement('div')
-      row.className = 'queue-row'
-      const label = document.createElement('div')
-      label.className = 'queue-label'
-      label.textContent = `${new Date(item.updatedAt).toLocaleString()} | ${item.status} | ${item.source}/${item.type} | ${item.title}\n${item.lastEvent}${item.workspace === null ? '' : `\n工作区:${item.workspace}`}`
-      row.appendChild(label)
-      // 停止入口:只有「还在跑」且有会话的活动可停(其余没有可取消的对象);走 session.cancel。
-      if (item.sessionId !== null && (item.status === 'running' || item.status === 'queued' || item.status === 'waiting')) {
-        const sessionId = item.sessionId
-        const stop = document.createElement('button')
-        stop.className = 'btn btn-sm btn-danger queue-act'
-        stop.textContent = '停止'
-        stop.title = `停止该会话(取消正在执行的回合):${sessionId}`
-        stop.addEventListener('click', (event) => {
-          event.stopPropagation()
-          stop.disabled = true
-          void API.activity.stop(sessionId).then((result) => {
-            // 成功/失败都要看得见:失败时按钮恢复可点,便于重试。
-            S.toast(result.message, result.ok ? 'ok' : 'error')
-            if (!result.ok) stop.disabled = false
-            void loadActivities()
-          }).catch((error: unknown) => {
-            stop.disabled = false
-            S.toast(`停止失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-          })
-        })
-        row.appendChild(stop)
-      }
-      // 结束的活动可以单条删除,不必等「最近 200 条」自然淘汰。
-      if (item.status !== 'running' && item.status !== 'queued' && item.status !== 'waiting') {
-        const del = document.createElement('button')
-        del.className = 'btn btn-sm queue-act'
-        del.textContent = '删除'
-        del.title = '从活动中心移除这条记录(不影响任何会话)'
-        del.addEventListener('click', (event) => {
-          event.stopPropagation()
-          del.disabled = true
-          void API.activity.delete(item.id).then(() => {
-            void loadActivities()
-          }).catch((error: unknown) => {
-            del.disabled = false
-            S.toast(`删除失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-          })
-        })
-        row.appendChild(del)
-      }
-      row.title = '点击查看详情'
-      row.addEventListener('click', () => void showActivityDetail(item))
-      host.appendChild(row)
-    })
-  } catch (error) {
-    host.textContent = `加载失败:${error instanceof Error ? error.message : String(error)}`
-  }
-}
-
-/** 停止所有运行中的会话(与单行「停止」同一路径);结果无论成败都提示。 */
-async function stopAllActivities(): Promise<void> {
-  const button = $id('btn-activity-stop-all') as HTMLButtonElement
-  button.disabled = true
-  try {
-    const result = await API.activity.stopAll()
-    S.toast(result.message, result.ok ? 'ok' : 'error')
-  } catch (error) {
-    S.toast(`全部停止失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-  }
-  button.disabled = false
-  await loadActivities()
-}
-
-async function showActivityDetail(item: { id: string; type: string; source: string; workspace: string | null; sessionId: string | null; status: string; title: string; lastEvent: string; createdAt: number; updatedAt: number }): Promise<void> {
-  $id('ad-title').textContent = `活动详情:${item.title.slice(0, 40)}`
-  let related = ''
-  try {
-    const audits = await API.audit.list()
-    const filtered = audits.filter((entry) => (entry.activityId === item.id) || (item.sessionId !== null && entry.sessionId === item.sessionId))
-    related = filtered.length === 0 ? '(无关联审计记录)' : filtered.map((entry) => `${new Date(entry.time).toLocaleString()} | ${entry.type}\n${entry.detail}`).join('\n\n')
-  } catch {
-    related = '(审计加载失败)'
-  }
-  let workspaceChanges = ''
-  if (item.workspace !== null) {
-    try {
-      const result = await API.workspace.changes(item.workspace, false)
-      workspaceChanges = result.unavailable ? '(非 Git 仓库或不可用)' : `\n${result.status === '' ? '(工作区干净)' : result.status ?? ''}`
-    } catch {
-      workspaceChanges = '(变更读取失败)'
-    }
-  }
-  $id('ad-body').textContent = [
-    `ID: ${item.id}`,
-    `类型: ${item.source}/${item.type}`,
-    `状态: ${item.status}`,
-    `会话: ${item.sessionId ?? '(无)'}`,
-    `工作区: ${item.workspace ?? '(无)'}`,
-    `创建: ${new Date(item.createdAt).toLocaleString()}`,
-    `更新: ${new Date(item.updatedAt).toLocaleString()}`,
-    `最近事件: ${item.lastEvent}`,
-    item.workspace === null ? '' : `\n── 工作区 Git 变更 ──${workspaceChanges}`,
-    '',
-    '── 关联审计 ──',
-    related,
-  ].join('\n')
-  $id('activity-detail').classList.remove('hidden')
-}
-
-async function loadAudit(): Promise<void> {
-  const host = $id('audit-list')
-  try {
-    const items = await API.audit.list()
-    host.textContent = items.length === 0 ? '暂无审计记录。' : items.slice(0, 50).map((item) => `${new Date(item.time).toLocaleString()} | ${item.type}\n${item.detail}`).join('\n\n')
-  } catch (error) {
-    host.textContent = `加载失败:${error instanceof Error ? error.message : String(error)}`
-  }
-}
-
-async function suggestMemory(): Promise<void> {
-  const path = input('memory-path').value.trim()
-  if (path === '') { $id('memory-status').textContent = '请先选择或填写工作区路径。'; return }
-  try {
-    const suggest = await API.memory.suggest(path)
-    if (suggest.summary === '' && suggest.commands === '') {
-      $id('memory-status').textContent = '未找到 README、package.json 或近期会话,无法生成草稿。'
-      return
-    }
-    const summary = (input('memory-summary') as unknown as HTMLTextAreaElement)
-    const commands = (input('memory-commands') as unknown as HTMLTextAreaElement)
-    if (suggest.summary !== '' && summary.value.trim() === '') summary.value = suggest.summary
-    if (suggest.commands !== '' && commands.value.trim() === '') commands.value = suggest.commands
-    $id('memory-status').textContent = '已生成草稿(未保存),请确认后点击保存。'
-  } catch (error) {
-    $id('memory-status').textContent = `生成草稿失败:${error instanceof Error ? error.message : String(error)}`
-  }
-}
-
-async function loadMemory(): Promise<void> {
-  const path = input('memory-path').value.trim()
-  if (path === '') { $id('memory-status').textContent = '请先填写工作区路径。'; return }
-  const memory = await API.memory.get(path)
-  input('memory-enabled').checked = memory.enabled
-  ;(input('memory-summary') as unknown as HTMLTextAreaElement).value = memory.summary
-  ;(input('memory-conventions') as unknown as HTMLTextAreaElement).value = memory.conventions
-  ;(input('memory-commands') as unknown as HTMLTextAreaElement).value = memory.commands
-  ;(input('memory-notes') as unknown as HTMLTextAreaElement).value = memory.notes
-  $id('memory-status').textContent = memory.updatedAt === 0 ? '该工作区尚无本地记忆。' : `已读取，更新于 ${new Date(memory.updatedAt).toLocaleString()}`
-}
-
-async function saveMemory(): Promise<void> {
-  const path = input('memory-path').value.trim()
-  if (path === '') { $id('memory-status').textContent = '请先填写工作区路径。'; return }
-  await API.memory.set(path, {
-    enabled: input('memory-enabled').checked,
-    summary: (input('memory-summary') as unknown as HTMLTextAreaElement).value,
-    conventions: (input('memory-conventions') as unknown as HTMLTextAreaElement).value,
-    commands: (input('memory-commands') as unknown as HTMLTextAreaElement).value,
-    notes: (input('memory-notes') as unknown as HTMLTextAreaElement).value,
-  })
-  $id('memory-status').textContent = '已保存到本机。'
-  await loadAudit()
-}
-
-async function clearMemory(): Promise<void> {
-  const path = input('memory-path').value.trim()
-  if (path === '') return
-  await API.memory.clear(path)
-  await loadMemory()
-  await loadAudit()
-}
 
 async function loadNotificationConfig(): Promise<void> {
   try {
@@ -458,7 +291,7 @@ async function loadNotificationConfig(): Promise<void> {
     input('notify-quiet-end').value = String(config.quietEnd)
     input('notify-urgent-bypass').checked = config.urgentBypassQuiet
   } catch {
-    S.toast('读取通知设置失败，请重新打开设置。', 'error')
+    toast('读取通知设置失败，请重新打开设置。', 'error')
   }
 }
 
@@ -466,145 +299,8 @@ async function saveNotificationConfig(patch: object): Promise<void> {
   try {
     await API.notifications.setConfig(patch)
   } catch {
-    S.toast('通知设置未保存，请检查数据目录是否可写。', 'error')
+    toast('通知设置未保存，请检查数据目录是否可写。', 'error')
     await loadNotificationConfig()
-  }
-}
-
-async function loadTaskHistory(): Promise<void> {
-  const host = $id('task-history-report')
-  try {
-    const tasks = await API.tasks.history()
-    host.textContent = tasks.length === 0 ? '暂无任务记录。' : tasks.slice(0, 20).map((task) => `${task.status} | ${task.description.slice(0, 80)} | 尝试 ${task.attempts} 次${task.error === undefined ? '' : ` | ${task.error}`}`).join('\n')
-  } catch (error) {
-    host.textContent = `加载失败:${error instanceof Error ? error.message : String(error)}`
-  }
-}
-
-async function loadInteractions(): Promise<void> {
-  const host = $id('interaction-list')
-  try {
-    const items = await API.interactions.list()
-    host.textContent = ''
-    if (items.length === 0) {
-      host.textContent = '当前没有待审批或待回答的问题。'
-      return
-    }
-    items.forEach((item) => {
-      const row = document.createElement('div')
-      row.className = 'interaction-row'
-      row.textContent = `${item.kind === 'approval' ? '⚠️' : '❓'} ${item.title}\n${item.detail}\n会话:${item.sessionId}`
-      if (item.kind === 'approval' && item.approvalId) {
-        const allow = document.createElement('button')
-        allow.className = 'btn btn-sm'
-        allow.textContent = '允许'
-        allow.addEventListener('click', async () => {
-          allow.disabled = true
-          try {
-            allow.textContent = await API.interactions.respondApproval(item.sessionId, item.approvalId!, 'allowed-once')
-            await loadInteractions()
-          } catch (error) {
-            allow.disabled = false
-            allow.textContent = '允许'
-            S.toast(`应答失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-          }
-        })
-        const reject = document.createElement('button')
-        reject.className = 'btn btn-sm btn-danger'
-        reject.textContent = '拒绝'
-        reject.addEventListener('click', async () => {
-          reject.disabled = true
-          try {
-            reject.textContent = await API.interactions.respondApproval(item.sessionId, item.approvalId!, 'rejected')
-            await loadInteractions()
-          } catch (error) {
-            reject.disabled = false
-            reject.textContent = '拒绝'
-            S.toast(`应答失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-          }
-        })
-        row.append(allow, reject)
-      } else if (item.kind === 'question' && item.questionId && item.options) {
-        item.options.forEach((label, index) => {
-          const button = document.createElement('button')
-          button.className = 'btn btn-sm'
-          button.textContent = `${index + 1}. ${label}`
-          button.addEventListener('click', async () => {
-            button.disabled = true
-            try {
-              button.textContent = await API.interactions.respondQuestion(item.sessionId, item.questionId!, index)
-              await loadInteractions()
-            } catch (error) {
-              button.disabled = false
-              button.textContent = `${index + 1}. ${label}`
-              S.toast(`回答失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-            }
-          })
-          row.appendChild(button)
-        })
-      }
-      host.appendChild(row)
-    })
-  } catch (error) {
-    host.textContent = `加载失败:${error instanceof Error ? error.message : String(error)}`
-  }
-}
-
-function switchView(view: 'workbench' | 'workspaces' | 'session'): void {
-  const isWorkbench = view === 'workbench'
-  const isWorkspaces = view === 'workspaces'
-  $id('view-workbench').classList.toggle('hidden', !isWorkbench)
-  $id('view-workspaces').classList.toggle('hidden', !isWorkspaces)
-  harnessView().classList.toggle('hidden', isWorkbench || isWorkspaces)
-  $id('nav-workbench').classList.toggle('active', isWorkbench)
-  $id('nav-workspaces').classList.toggle('active', isWorkspaces)
-  $id('nav-session').classList.toggle('active', !isWorkbench && !isWorkspaces)
-  if (isWorkbench) void loadWorkbench()
-  if (isWorkspaces) void loadWorkspaces()
-}
-
-let selectedWorkspacePath: string | null = null
-
-async function loadWorkspaces(): Promise<void> {
-  const host = $id('workspace-list')
-  try {
-    const items = await API.workspace.health()
-    host.textContent = ''
-    if (items.length === 0) {
-      host.textContent = '暂无已注册工作区。'
-      return
-    }
-    items.forEach((item) => {
-      const row = document.createElement('div')
-      row.className = 'queue-row'
-      const state = item.exists && item.readable && item.writable ? '✓ 正常' : '⚠️ 需检查'
-      const free = item.freeBytes === null ? '' : ` / 可用 ${(item.freeBytes / 1073741824).toFixed(1)} GB`
-      row.textContent = `${state} ${item.title ?? item.path}${free}\n${item.path}`
-      if (selectedWorkspacePath !== null && item.path === selectedWorkspacePath) row.classList.add('selected')
-      row.addEventListener('click', () => {
-        selectedWorkspacePath = item.path
-        void showWorkspaceDetail(item)
-        void loadWorkspaces()
-      })
-      host.appendChild(row)
-    })
-  } catch (error) {
-    host.textContent = `加载失败:${error instanceof Error ? error.message : String(error)}`
-  }
-}
-
-async function loadWorkspaceChanges(diff = false): Promise<void> {
-  const host = $id('workspace-changes')
-  if (selectedWorkspacePath === null) { host.textContent = '请先选择工作区。'; return }
-  try {
-    const result = await API.workspace.changes(selectedWorkspacePath, diff)
-    if (result.unavailable) {
-      host.textContent = result.message === undefined ? '该目录不是 Git 仓库或 Git 不可用。' : result.message
-      return
-    }
-    host.textContent = diff ? (result.diff === '' ? '(没有未提交 diff)' : `${result.summary ?? ''}\n${result.diff ?? ''}${result.truncated ? '\n\n(diff 已截断)' : ''}`) : (result.status === '' ? '(工作区干净)' : result.status ?? '(无状态)')
-  } catch (error) {
-    host.textContent = `读取变更失败:${error instanceof Error ? error.message : String(error)}`
   }
 }
 
@@ -617,186 +313,21 @@ async function pickDirectoryInto(inputId: string): Promise<string | null> {
     input(inputId).value = path
     return path
   } catch (error) {
-    S.toast(`选择文件夹失败:${error instanceof Error ? error.message : String(error)}`, 'error')
+    toast(`选择文件夹失败:${error instanceof Error ? error.message : String(error)}`, 'error')
     return null
   }
 }
 
-/** 打开任意目录作为工作区详情:健康信息有则显示,未注册时仅记忆/变更/活动可用。 */
-async function openWorkspaceByPath(path: string, healthItem?: { title: string; path: string; exists: boolean; readable: boolean; writable: boolean; freeBytes: number | null; sessions: number | null }): Promise<void> {
-  selectedWorkspacePath = path
-  input('memory-path').value = path
-  $id('workspace-memory-box').classList.remove('hidden')
-  if (healthItem === undefined) {
-    try {
-      const items = await API.workspace.health()
-      healthItem = items.find((item) => item.path === path) ?? undefined
-    } catch {
-      /* 健康查询失败时按未注册处理。 */
-    }
-  }
-  if (healthItem === undefined) {
-    $id('workspace-detail').textContent = `名称: ${path.split(/[\\/]/).pop() ?? path}\n路径: ${path}\n\n(该目录未注册为工作区,仅记忆与变更可用)`
-  } else {
-    const free = healthItem.freeBytes === null ? '未知' : `${(healthItem.freeBytes / 1073741824).toFixed(1)} GB`
-    $id('workspace-detail').textContent = [
-      `名称: ${healthItem.title}`,
-      `路径: ${healthItem.path}`,
-      `存在: ${healthItem.exists ? '是' : '否'}`,
-      `可读: ${healthItem.readable ? '是' : '否'}`,
-      `可写: ${healthItem.writable ? '是' : '否'}`,
-      `磁盘可用: ${free}`,
-      `会话数: ${healthItem.sessions === null ? '未知' : healthItem.sessions}`,
-    ].join('\n')
-  }
-  await loadMemory()
-  await loadWorkspaceChanges(false)
-  try {
-    const acts = await API.activity.list()
-    const filtered = acts.filter((a) => a.workspace === path)
-    $id('workspace-activities').textContent = filtered.length === 0 ? '(无关联活动)' : filtered.slice(0, 10).map((a) => `${new Date(a.updatedAt).toLocaleString()} | ${a.status} | ${a.title}`).join('\n')
-  } catch {
-    $id('workspace-activities').textContent = '(活动加载失败)'
-  }
-}
-
-async function showWorkspaceDetail(item: { title: string; path: string; exists: boolean; readable: boolean; writable: boolean; freeBytes: number | null; sessions: number | null }): Promise<void> {
-  await openWorkspaceByPath(item.path, item)
-}
-
-async function loadHealth(): Promise<void> {
-  const host = $id('health-list')
-  try {
-    const items = await API.workspace.health()
-    host.textContent = items.length === 0 ? '暂无已注册工作区。' : items.map((item) => {
-      const state = item.exists && item.readable && item.writable ? '正常' : '需检查'
-      const free = item.freeBytes === null ? '' : ` ${(item.freeBytes / 1073741824).toFixed(1)}GB`
-      const title = (item.title ?? item.path).length > 22 ? `${(item.title ?? item.path).slice(0, 21)}…` : (item.title ?? item.path)
-      return `${state === '正常' ? '✓' : '⚠️'} ${title}${free} · ${item.sessions === null ? '?会话' : `${item.sessions}会话`}`
-    }).join('\n')
-  } catch (error) {
-    host.textContent = `检查失败:${error instanceof Error ? error.message : String(error)}`
-  }
-}
-
-let selectedQueueId: string | null = null
-
-async function loadQueue(): Promise<void> {
-  const host = $id('queue-list')
-  try {
-    const items = await API.queue.list()
-    host.textContent = ''
-    const active = items.filter((item) => item.status === 'queued' || item.status === 'running' || item.status === 'failed')
-    const finished = items.filter((item) => item.status === 'completed' || item.status === 'cancelled')
-    if (active.length === 0 && finished.length === 0) {
-      host.textContent = '队列为空。'
-      return
-    }
-    const renderRow = (item: { id: string; description: string; status: string; attempts: number; maxAttempts: number; nextAttemptAt: number | null; error?: string; source: string }): void => {
-      const row = document.createElement('div')
-      row.className = selectedQueueId === item.id ? 'queue-row selected' : 'queue-row'
-      const retryIn = item.status === 'failed' && item.nextAttemptAt !== null
-        ? ` / ${Math.max(1, Math.ceil((item.nextAttemptAt - Date.now()) / 1000))}s 后自动重试`
-        : ''
-      const state = item.status === 'failed' ? `失败(尝试 ${item.attempts}/${item.maxAttempts})${retryIn}` : item.status === 'running' ? '运行中' : item.status === 'queued' ? '排队中' : item.status
-      const label = document.createElement('div')
-      label.className = 'queue-label'
-      label.textContent = `${item.source} | ${state}\n${item.description.slice(0, 100)}${item.error === undefined || item.error === '' ? '' : `\n${item.error.slice(0, 120)}`}`
-      row.appendChild(label)
-      if (item.status === 'running' || item.status === 'queued') {
-        const cancel = document.createElement('button')
-        cancel.className = 'btn btn-sm btn-danger queue-act'
-        cancel.textContent = '取消'
-        cancel.addEventListener('click', (event) => {
-          event.stopPropagation()
-          cancel.disabled = true
-          void API.queue.cancel(item.id).then((result) => { S.toast(result, 'ok'); void loadQueue() })
-            .catch((error: unknown) => { cancel.disabled = false; S.toast(`取消失败:${error instanceof Error ? error.message : String(error)}`, 'error') })
-        })
-        row.appendChild(cancel)
-      } else if (item.status === 'failed' || item.status === 'cancelled') {
-        const retry = document.createElement('button')
-        retry.className = 'btn btn-sm queue-act'
-        retry.textContent = '重试'
-        retry.addEventListener('click', (event) => {
-          event.stopPropagation()
-          retry.disabled = true
-          void API.queue.retry(item.id).then((result) => { S.toast(result, 'ok'); void loadQueue() })
-            .catch((error: unknown) => { retry.disabled = false; S.toast(`重试失败:${error instanceof Error ? error.message : String(error)}`, 'error') })
-        })
-        row.appendChild(retry)
-      }
-      // 终态条目可直接删除(排队/运行中的必须先取消,服务端也会拒绝并给原因)。
-      if (item.status === 'completed' || item.status === 'cancelled' || item.status === 'failed') {
-        const del = document.createElement('button')
-        del.className = 'btn btn-sm queue-act'
-        del.textContent = '删除'
-        del.title = '从队列中移除这条记录'
-        del.addEventListener('click', (event) => {
-          event.stopPropagation()
-          del.disabled = true
-          void API.queue.delete(item.id).then((result) => {
-            if (!result.ok) {
-              del.disabled = false
-              S.toast(result.message ?? '删除失败', 'error')
-              return
-            }
-            if (selectedQueueId === item.id) selectedQueueId = null
-            void loadQueue()
-          }).catch((error: unknown) => {
-            del.disabled = false
-            S.toast(`删除失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-          })
-        })
-        row.appendChild(del)
-      }
-      row.addEventListener('click', () => {
-        selectedQueueId = item.id
-        void loadQueue()
-      })
-      host.appendChild(row)
-    }
-    active.forEach(renderRow)
-    if (finished.length > 0) {
-      const sep = document.createElement('div')
-      sep.className = 'queue-sep'
-      sep.textContent = '── 已完成/已取消 ──'
-      host.appendChild(sep)
-      finished.slice(0, 10).forEach(renderRow)
-    }
-  } catch (error) {
-    host.textContent = `加载失败:${error instanceof Error ? error.message : String(error)}`
-  }
-}
-
-async function loadWorkbench(): Promise<void> {
-  await Promise.all([
-    loadInteractions(), loadActivities(), loadAudit(), loadTaskHistory(), loadUsageReport(), loadHealth(), loadQueue(),
-  ])
-  try {
-    const interactions = await API.interactions.list()
-    $id('stat-interactions').textContent = String(interactions.length)
-    const activities = await API.activity.list()
-    $id('stat-running').textContent = String(activities.filter((item) => item.status === 'running' || item.status === 'queued' || item.status === 'waiting').length)
-    const usage = await API.usage.report()
-    const tokens = usage?.tokens?.total ?? 0
-    $id('stat-usage').textContent = tokens > 0 ? `${(tokens / 1000).toFixed(1)}K` : '0'
-  } catch {
-    /* 统计数字加载失败时保留占位符。 */
-  }
-}
-
-// 顶栏与首启引导复用官方对话框。Web UI 未加载或没有插件时仍能管理本地服务。
+// 设置和空模型入口复用官方对话框。Web UI 未加载或没有插件时仍能管理本地服务。
 function showSettings(target: 'desktop' | 'models'): void {
   const view = harnessView()
   const fallback = (): void => {
     if (target === 'desktop') openDrawer()
     else if (viewInstance) {
-      switchView('session')
-      S.toast('请在会话页打开「设置 → 模型」配置供应商和 API Key')
+      toast('请在会话页打开「设置 → 模型」配置供应商和 API Key')
     } else {
       openDrawer('harness')
-      S.toast('请先启动 Harness 服务，再到会话页的「设置 → 模型」配置模型')
+      toast('请先启动 Harness 服务，再到会话页的「设置 → 模型」配置模型')
     }
   }
   if (!viewInstance) return fallback()
@@ -808,7 +339,6 @@ function showSettings(target: 'desktop' | 'models'): void {
     if (request !== settingsRequest || drawerReturnFocus) return
     settingsRequest++
     if (!handled || viewInstance !== instance) return fallback()
-    switchView('session')
     view.focus()
   }
   const onReply = (event: Event): void => {
@@ -824,11 +354,10 @@ function showSettings(target: 'desktop' | 'models'): void {
 }
 
 function applyDrawerGroup(group: string, only?: string): void {
-  if (logsTimer !== null) clearInterval(logsTimer)
-  logsTimer = null
+  logDetails().open = false
   const loaders: Record<string, Array<() => Promise<void>>> = {
     notifications: [loadNotificationConfig], usage: [loadUsageConfig],
-    harness: [loadHarnessConfig], updates: [loadUpdateInfo], logs: [refreshLogs],
+    harness: [loadHarnessConfig], updates: [loadUpdateInfo],
     remote: [loadRemoteConfig], qq: [loadQQConfig], telegram: [loadTelegramConfig],
     webhook: [refreshWebhookEndpoint], wallpaper: [loadAppearance, loadWallpaperPacks],
     screensaver: [loadScreensaverConfig, loadRegistered],
@@ -840,7 +369,6 @@ function applyDrawerGroup(group: string, only?: string): void {
     panel.classList.toggle('drawer-panel-hidden', !visible)
     if (!visible) return
     for (const load of loaders[key] ?? []) void load()
-    if (key === 'logs') logsTimer = setInterval(() => void refreshLogs(), 3000)
   })
   $id('drawer-nav').classList.toggle('hidden', Boolean(only))
   document.querySelectorAll<HTMLButtonElement>('.drawer-tab').forEach((button) => {
@@ -855,6 +383,13 @@ function bindDrawerNavigation(): void {
   })
   API.onDesktopPanel(panel => openDrawer(panel, true))
   $id('drawer-mask').addEventListener('click', closeDrawer)
+  // Esc 关闭抽屉/弹层。
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return
+    if (!$id('wall-editor').classList.contains('hidden')) { closeWallpaperEditor(); return }
+    if (!$id('qq-gate').classList.contains('hidden')) { $id('qq-gate').classList.add('hidden'); return }
+    if (!$id('drawer').classList.contains('hidden')) closeDrawer()
+  })
 }
 
 function openDrawer(panel?: string, fromSettings = false): void {
@@ -876,8 +411,7 @@ function openDrawer(panel?: string, fromSettings = false): void {
 }
 
 function closeDrawer(): void {
-  if (logsTimer !== null) clearInterval(logsTimer)
-  logsTimer = null
+  logDetails().open = false
   clearTgBindTimer()
   $id('drawer').classList.add('hidden')
   $id('drawer-mask').classList.add('hidden')
@@ -896,7 +430,7 @@ async function loadHarnessConfig(): Promise<void> {
     input('cfg-dshhome').value = config.dshHome ?? ''
     input('cfg-cwd').value = config.cwd ?? ''
   } catch (error) {
-    S.toast(`读取服务配置失败:${String(error)}`, 'error')
+    toast(`读取服务配置失败:${String(error)}`, 'error')
   }
 }
 
@@ -926,9 +460,9 @@ async function saveHarnessConfig(): Promise<void> {
       cwd: input('cfg-cwd').value.trim() || null,
     }
     await API.harness.setConfig(patch)
-    S.toast('服务配置已保存', 'ok')
+    toast('服务配置已保存', 'ok')
   } catch (error) {
-    S.toast(`保存失败:${String(error)}`, 'error')
+    toast(`保存失败:${String(error)}`, 'error')
   }
 }
 
@@ -938,7 +472,7 @@ async function loadScreensaverConfig(): Promise<void> {
     input('ss-enabled').checked = config.enabled
     input('ss-idle').value = String(config.idleMinutes)
   } catch (error) {
-    S.toast(`读取屏保配置失败:${String(error)}`, 'error')
+    toast(`读取屏保配置失败:${String(error)}`, 'error')
   }
 }
 
@@ -946,7 +480,7 @@ async function saveScreensaverConfig(patch: object): Promise<void> {
   try {
     await API.screensaver.setConfig(patch)
   } catch {
-    S.toast('屏保设置未保存，请检查数据目录是否可写。', 'error')
+    toast('屏保设置未保存，请检查数据目录是否可写。', 'error')
     await loadScreensaverConfig()
   }
 }
@@ -960,13 +494,17 @@ async function loadRegistered(): Promise<void> {
   }
 }
 
+function logDetails(): HTMLDetailsElement {
+  return $id('harness-logs') as HTMLDetailsElement
+}
+
 async function refreshLogs(): Promise<void> {
   try {
     const logs = await API.harness.getLogs()
-    $id('log-view').textContent = logs.join('\n')
+    $id('log-view').textContent = logs.join('\n') || '暂无日志'
     $id('log-view').scrollTop = $id('log-view').scrollHeight
   } catch {
-    // 忽略
+    $id('log-view').textContent = '读取日志失败，请重试。'
   }
 }
 
@@ -1057,7 +595,7 @@ async function loadAppearance(): Promise<void> {
   try {
     await applyWindowWallpaper(await API.appearance.getConfig())
   } catch (error) {
-    S.toast(`读取外观配置失败:${String(error)}`, 'error')
+    toast(`读取外观配置失败:${String(error)}`, 'error')
   }
 }
 
@@ -1079,9 +617,9 @@ async function loadWallpaperPacks(): Promise<void> {
       btn.addEventListener('click', () => {
         void API.appearance.applyPack(pack.id).then(async () => {
           await loadAppearance()
-          S.toast(`壁纸包「${pack.id}」已应用到三端`, 'ok')
+          toast(`壁纸包「${pack.id}」已应用到三端`, 'ok')
         }).catch((error: unknown) => {
-          S.toast(`应用失败:${error instanceof Error ? error.message : String(error)}`, 'error')
+          toast(`应用失败:${error instanceof Error ? error.message : String(error)}`, 'error')
         })
       })
       host.appendChild(btn)
@@ -1096,7 +634,7 @@ async function pickWallpaper(kind: WallpaperKind): Promise<void> {
     const result = await API.appearance.pickSource(kind)
     if (result !== null) openWallpaperEditor(kind, result.path)
   } catch (error) {
-    S.toast(`选择壁纸失败:${error instanceof Error ? error.message : String(error)}`, 'error')
+    toast(`选择壁纸失败:${error instanceof Error ? error.message : String(error)}`, 'error')
   }
 }
 
@@ -1105,7 +643,7 @@ async function clearWallpaper(kind: WallpaperKind): Promise<void> {
     await API.appearance.clear(kind)
     await loadAppearance()
   } catch (error) {
-    S.toast(`清除壁纸失败:${String(error)}`, 'error')
+    toast(`清除壁纸失败:${String(error)}`, 'error')
   }
 }
 
@@ -1142,7 +680,7 @@ function openWallpaperEditor(kind: WallpaperKind, sourcePath: string): void {
     drawEditor()
     drawPreview()
   }
-  img.onerror = () => S.toast('图片加载失败', 'error')
+  img.onerror = () => toast('图片加载失败', 'error')
   img.src = `file:///${sourcePath.replace(/\\/g, '/')}`
 }
 
@@ -1416,7 +954,7 @@ async function applyWallpaperEditor(): Promise<void> {
   const e = editorState
   if (e === null) return
   if (e.img.naturalWidth > 0 && (e.crop.w > WALLPAPER_OUTPUT_MAX || e.crop.h > WALLPAPER_OUTPUT_MAX)) {
-    S.toast(`原图较大,已按 ${WALLPAPER_OUTPUT_MAX}px 长边缩放后保存`, 'info')
+    toast(`原图较大,已按 ${WALLPAPER_OUTPUT_MAX}px 长边缩放后保存`, 'info')
   }
   const out = document.createElement('canvas')
   const size = boundedOutput(Math.max(1, Math.round(e.crop.w)), Math.max(1, Math.round(e.crop.h)))
@@ -1435,9 +973,9 @@ async function applyWallpaperEditor(): Promise<void> {
     await API.appearance.saveWallpaper(e.kind, dataUrl, e.position)
     closeWallpaperEditor()
     await loadAppearance()
-    S.toast(`${KIND_NAME[e.kind]}壁纸已更新${e.effect === 'beads' ? '(拼豆)' : ''}`, 'ok')
+    toast(`${KIND_NAME[e.kind]}壁纸已更新${e.effect === 'beads' ? '(拼豆)' : ''}`, 'ok')
   } catch (error) {
-    S.toast(`保存壁纸失败:${error instanceof Error ? error.message : String(error)}`, 'error')
+    toast(`保存壁纸失败:${error instanceof Error ? error.message : String(error)}`, 'error')
   }
 }
 
@@ -1495,7 +1033,7 @@ async function loadRemoteConfig(): Promise<void> {
     presetRootsEl.value = (config.presetWorkspaceRoots ?? []).join('\n')
     await renderQr()
   } catch (error) {
-    S.toast(`读取远程配置失败:${String(error)}`, 'error')
+    toast(`读取远程配置失败:${String(error)}`, 'error')
   }
 }
 
@@ -1630,7 +1168,7 @@ async function renderQr(): Promise<void> {
   const config = await API.remote.getConfig()
   const addresses = await API.remote.lanAddresses()
   $id('remote-addresses').textContent =
-    addresses.length > 0 ? `手机与电脑连接同一 WiFi,扫码或访问:\n${addresses.map((a) => `http://${a}:${config.port}`).join('\n')}` : '(未检测到局域网地址)'
+    addresses.length > 0 ? `手机与电脑连接同一 WiFi,扫码或访问:\n${addresses.map((a) => `${config.https ? 'https' : 'http'}://${a}:${config.port}`).join('\n')}` : '(未检测到局域网地址)'
   if (!config.enabled || config.token === '') {
     const empty = document.createElement('div')
     empty.className = 'qr-empty'
@@ -1697,7 +1235,7 @@ async function loadQQConfig(): Promise<void> {
       const scope = diag.restricted ? '仅服务白名单用户' : '白名单留空:所有能发消息给机器人的人都会被服务'
       lines.push(`✓ 已连接 QQ${time !== '' ? `(${time})` : ''}(${scope})`)
     } else {
-      lines.push('⚠️ QQ 未连接(凭据错误、网络不通或连接断开;看服务日志)')
+      lines.push('⚠️ QQ 未连接(凭据错误、网络不通或连接断开)，请查看「诊断与支持」')
     }
     if (diag.lastError !== null) {
       lines.push(`最近失败(${diag.lastError.action}):${diag.lastError.detail.slice(0, 120)}`)
@@ -1750,7 +1288,7 @@ function renderTelegramStatus(config: TelegramConfigView, diag: TelegramDiagView
   } else if (diag.started) {
     lines.push('✓ Telegram 运行中(仅服务白名单中的用户)')
   } else {
-    lines.push('⚠️ Telegram 未运行(令牌无效、网络不通或已停止;看服务日志)')
+    lines.push('⚠️ Telegram 未运行(令牌无效、网络不通或已停止)，请查看「诊断与支持」')
   }
   if (diag.lastError !== null) lines.push(`最近失败(${diag.lastError.action}):${diag.lastError.detail.slice(0, 120)}`)
   if (diag.deniedChats.length > 0) {
@@ -1797,7 +1335,7 @@ function startTgBindPoll(): void {
       const finished = !(diag.bindUntilAt !== null && diag.bindUntilAt > Date.now()) || diag.bindOffer !== null
       if (finished) {
         clearTgBindTimer()
-        if (diag.bindOffer !== null) S.toast('已收到你的 Telegram 消息,确认后即可使用', 'ok')
+        if (diag.bindOffer !== null) toast('已收到你的 Telegram 消息,确认后即可使用', 'ok')
       }
     } catch {
       clearTgBindTimer()
@@ -1805,7 +1343,7 @@ function startTgBindPoll(): void {
   }, 1500)
 }
 
-// ---- 用量与费用 ----
+// ---- 用量预算 ----
 
 async function loadUsageConfig(): Promise<void> {
   try {
@@ -1830,7 +1368,7 @@ async function saveUsageConfig(patch: { multiplier?: number; dailyBudget?: numbe
     await API.usage.setConfig(patch)
     return true
   } catch (error) {
-    S.toast(`用量设置保存失败:${error instanceof Error ? error.message : String(error)}`, 'error')
+    toast(`用量设置保存失败:${error instanceof Error ? error.message : String(error)}`, 'error')
     await loadUsageConfig()
     return false
   }
@@ -1842,59 +1380,14 @@ function bindBudgetInput(id: string, key: 'dailyBudget' | 'monthlyBudget'): void
   $id(id).addEventListener('change', async () => {
     const value = Number(input(id).value)
     if (!Number.isFinite(value) || value < 0) {
-      S.toast(`${label}预算必须是不小于 0 的数字(留空 = 不限额)`, 'error')
+      toast(`${label}预算必须是不小于 0 的数字(留空 = 不限额)`, 'error')
       await loadUsageConfig()
       return
     }
     if (await saveUsageConfig({ [key]: value })) {
-      S.toast(value > 0 ? `${label}预算已设为 ¥${value}(达到 80% 提醒,超限按「超限动作」处理)` : `已取消${label}预算限额(不限额)`, 'ok')
+      toast(value > 0 ? `${label}预算已设为 ¥${value}(达到 80% 提醒,超限按「超限动作」处理)` : `已取消${label}预算限额(不限额)`, 'ok')
     }
-    await loadUsageReport()
   })
-}
-
-/** 今日用量报告(按模型分开统计 + 费用估算;与 QQ/PWA 同一数据源)。 */
-async function loadUsageReport(): Promise<void> {
-  const pre = $id('usage-report')
-  try {
-    const r = await API.usage.report()
-    if (r === null) {
-      pre.textContent = '(用量统计不可用)'
-      return
-    }
-    const lines: string[] = [
-      `今日会话:${r.todaySessions} 个(总 ${r.totalSessions} 个)`,
-      `今日回合:${r.todayTurns} 次 / 模型耗时:${(r.todayLlmMs / 60000).toFixed(1)} 分钟`,
-    ]
-    if (r.tokens.total > 0) {
-      lines.push(`Token:${(r.tokens.total / 1000).toFixed(1)}K(输入 ${(r.tokens.input / 1000).toFixed(1)}K / 输出 ${(r.tokens.output / 1000).toFixed(1)}K${r.tokens.cache > 0 ? ` / 缓存 ${(r.tokens.cache / 1000).toFixed(1)}K` : ''})`)
-      lines.push(`💰 费用估算:¥${r.cost.total.toFixed(3)}(倍率 ${r.prices.multiplier})`)
-    }
-    // 预算:已设上限时给出进度与超限状态(未设预算时该行为空,界面不变化)。
-    if (r.budget !== null && r.budget !== undefined) {
-      const scopeLine = (name: string, scope: { limit: number; spent: number; ratio: number; exceeded: boolean } | null): void => {
-        if (scope === null) return
-        const state = scope.exceeded ? '已超限' : `${Math.round(scope.ratio * 100)}%`
-        lines.push(`预算(${name}):¥${scope.spent.toFixed(2)} / ¥${scope.limit.toFixed(2)} — ${state}`)
-      }
-      scopeLine('今日', r.budget.daily)
-      scopeLine('本月', r.budget.monthly)
-      if (r.budget.message !== '') lines.push(`⚠️ ${r.budget.message}`)
-    }
-    if (r.byModel.length > 0) {
-      lines.push('')
-      lines.push('按模型(今日):')
-      for (const m of r.byModel) {
-        lines.push(`  ${m.provider}/${m.model}:${((m.input + m.output) / 1000).toFixed(1)}K Token,${m.calls} 次调用`)
-      }
-    }
-    if (r.tokens.total === 0 && r.byModel.length === 0) {
-      lines.push('(今日暂无 Token 消耗;有请求后自动累计)')
-    }
-    pre.textContent = lines.join('\n')
-  } catch (error) {
-    pre.textContent = `加载失败:${error instanceof Error ? error.message : String(error)}`
-  }
 }
 
 async function refreshWebhookEndpoint(): Promise<void> {
@@ -1902,11 +1395,11 @@ async function refreshWebhookEndpoint(): Promise<void> {
     const remote = await API.remote.getConfig()
     const addresses = await API.remote.lanAddresses()
     if (!remote.enabled) {
-      $id('webhook-endpoint').textContent = '请先启用「远程访问」'
+      $id('webhook-endpoint').textContent = '请先启用「手机访问 (PWA)」'
       return
     }
     const host = addresses[0] ?? '127.0.0.1'
-    $id('webhook-endpoint').textContent = `http://${host}:${remote.port}/api/command`
+    $id('webhook-endpoint').textContent = `${remote.https ? 'https' : 'http'}://${host}:${remote.port}/api/command`
   } catch {
     // 忽略
   }
@@ -1914,19 +1407,24 @@ async function refreshWebhookEndpoint(): Promise<void> {
 
 // ---- 更新 ----
 
+let buildCommit = ''
+
+function displayUpdate(info: Awaited<ReturnType<typeof API.updater.getInfo>>): void {
+  const version = `当前版本 v${info.current}` + (buildCommit ? ' · ' + buildCommit : '')
+  const status = info.hasUpdate ? ` · 发现新版本 v${info.latest}` : info.checkedAt > 0 ? ' · 已是最新' : ''
+  $id('update-info').textContent = version + status
+  $id('btn-open-release').classList.toggle('hidden', !info.hasUpdate)
+}
+
 async function loadUpdateInfo(): Promise<void> {
   try {
-    const info = await API.updater.getInfo()
-    // 是否有新版本由主进程 compareVersions 判定(修复此前字符串比较把 0.1.10 判成不高于 0.1.9)。
-    const hasUpdate = info.hasUpdate === true
-    $id('update-info').textContent = hasUpdate
-      ? `当前 v${info.current} → 发现新版本 v${info.latest}`
-      : `当前版本 v${info.current}${info.checkedAt > 0 ? ' · 已是最新' : ''}`
-    $id('btn-open-release').classList.toggle('hidden', !hasUpdate)
+    const [info, build] = await Promise.all([API.updater.getInfo(), API.app.info().catch(() => null)])
+    buildCommit = build?.commit ?? ''
+    displayUpdate(info)
     const updaterConfig = await API.updater.getConfig()
     input('upd-autocheck').checked = updaterConfig.autoCheck === true
   } catch {
-    S.toast('读取更新设置失败，请重新打开设置。', 'error')
+    toast('读取更新设置失败，请重新打开设置。', 'error')
   }
 }
 
@@ -1942,9 +1440,12 @@ function bindCheckboxFields(fields: Record<string, string>, save: (patch: Record
 function bindWebview(): void {
   const view = harnessView()
   view.addEventListener('did-fail-load', (event) => {
-    const details = event as unknown as { errorCode?: number; errorDescription?: string }
+    const details = event as unknown as { isMainFrame?: boolean; errorCode?: number; errorDescription?: string }
     // ERR_ABORTED 表示上次导航被新导航取代，切换实例时无需重试。
-    if (details.errorCode === -3 || !viewInstance) return
+    if (details.isMainFrame === false || details.errorCode === -3 || !viewInstance) return
+    $id('view-title').textContent = '无法打开 Harness'
+    $id('btn-retry').textContent = '重启服务'
+    $id('btn-retry').hidden = false
     $id('view-error-text').textContent = `加载失败(${String(details.errorCode)}):${details.errorDescription ?? '未知错误'}`
     $id('view-error').classList.remove('hidden')
     scheduleWebviewRetry()
@@ -1960,13 +1461,14 @@ function bindWebview(): void {
 }
 
 function bindTopBar(): void {
+  $id('btn-configure-model').addEventListener('click', () => showSettings('models'))
   select('model-select').addEventListener('change', () => void applyModelSelection())
 
   $id('btn-screensaver').addEventListener('click', () => {
     void API.screensaver.activate().then(() => {
-      S.toast('AI 屏保已启动,移动鼠标或按键退出', 'ok')
+      toast('AI 屏保已启动,点击或按键退出', 'ok')
     }).catch((error: unknown) => {
-      S.toast(`启动失败:${error instanceof Error ? error.message : String(error)}`, 'error')
+      toast(`启动失败:${error instanceof Error ? error.message : String(error)}`, 'error')
     })
   })
   $id('btn-drawer').addEventListener('click', event => {
@@ -1975,55 +1477,51 @@ function bindTopBar(): void {
   })
   $id('btn-drawer-close').addEventListener('click', closeDrawer)
   bindDrawerNavigation()
-  $id('nav-workbench').addEventListener('click', () => switchView('workbench'))
-  $id('nav-workspaces').addEventListener('click', () => switchView('workspaces'))
-  $id('nav-session').addEventListener('click', () => switchView('session'))
-  $id('btn-workspace-refresh').addEventListener('click', () => void loadWorkspaces())
-  $id('btn-workspace-changes').addEventListener('click', () => void loadWorkspaceChanges(false))
-  $id('btn-workspace-diff').addEventListener('click', () => void loadWorkspaceChanges(true))
-  $id('btn-workspace-open').addEventListener('click', async () => {
-    if (selectedWorkspacePath === null) { S.toast('请先选择工作区', 'error'); return }
-    const result = await API.workspace.openFolder(selectedWorkspacePath)
-    if (result !== 'ok') S.toast(`打开失败:${result}`, 'error')
-  })
-  $id('btn-memory-pick').addEventListener('click', async () => {
-    const path = await pickDirectoryInto('memory-path')
-    if (path !== null) await openWorkspaceByPath(path)
-  })
+}
+
+function bindQQTarget(): void {
   $id('btn-qq-target-pick').addEventListener('click', async () => {
     const path = await pickDirectoryInto('qq-target')
     if (path !== null) {
       await API.qq.setConfig({ defaultTarget: path })
-      S.toast(`默认工作区已设为:${path}`, 'ok')
+      toast(`默认工作区已设为:${path}`, 'ok')
     }
   })
-  switchView('workbench')
 }
 
 function bindHarness(): void {
-  $id('btn-retry').addEventListener('click', () => {
-    void API.harness.restart()
+  const restart = async (): Promise<void> => {
+    try {
+      await API.harness.restart()
+      await refreshStatus()
+    } catch (error) {
+      toast(`服务启动失败：${String(error)}`, 'error')
+    }
+  }
+  $id('btn-retry').addEventListener('click', () => void restart())
+  $id('btn-restart').addEventListener('click', () => void restart())
+  $id('btn-service').addEventListener('click', () => openDrawer('harness'))
+  logDetails().addEventListener('toggle', () => {
+    if (logDetails().open) void refreshLogs()
   })
-  $id('btn-restart').addEventListener('click', () => {
-    void API.harness.restart().then(() => S.toast('已请求重启', 'ok'))
-  })
+  $id('btn-refresh-logs').addEventListener('click', () => void refreshLogs())
   $id('btn-open-webui').addEventListener('click', () => void API.harness.openWebUi())
   // 即使 Harness 启动失败，仍可在本地打开数据目录和导出日志。
   $id('btn-open-data').addEventListener('click', () => {
     void API.app.openDataFolder().then((result) => {
-      if (result.opened) S.toast(`已打开 ${result.path}`, 'ok')
-      else S.toast(`打开失败:${result.error}`, 'error')
+      if (result.opened) toast(`已打开 ${result.path}`, 'ok')
+      else toast(`打开失败:${result.error}`, 'error')
     }).catch((error: unknown) => {
-      S.toast(`打开失败:${error instanceof Error ? error.message : String(error)}`, 'error')
+      toast(`打开失败:${error instanceof Error ? error.message : String(error)}`, 'error')
     })
   })
   $id('btn-export-logs').addEventListener('click', () => {
     void API.app.exportLogs().then((result) => {
       if (result === null) return // 用户取消
-      if (result.ok) S.toast(`已导出 ${result.copied.join('、') || '(无日志文件)'} 到 ${result.target}`, 'ok')
-      else S.toast(`导出失败:${result.error ?? '未知错误'}`, 'error')
+      if (result.ok) toast(`已导出 ${result.copied.join('、') || '(无日志文件)'} 到 ${result.target}`, 'ok')
+      else toast(`导出失败:${result.error ?? '未知错误'}`, 'error')
     }).catch((error: unknown) => {
-      S.toast(`导出失败:${error instanceof Error ? error.message : String(error)}`, 'error')
+      toast(`导出失败:${error instanceof Error ? error.message : String(error)}`, 'error')
     })
   })
 }
@@ -2033,14 +1531,14 @@ function bindRemote(): void {
     const enabled = input('remote-enabled').checked
     await API.remote.setConfig({ enabled, expiresAt: enabled ? Date.now() + 120 * 60 * 1000 : null })
     await loadRemoteConfig()
-    S.toast(enabled ? '远程访问已启用(默认 2 小时后自动关闭)' : '远程访问已关闭', 'ok')
+    toast(enabled ? '远程访问已启用(默认 2 小时后自动关闭)' : '远程访问已关闭', 'ok')
   })
   select('remote-expiry').addEventListener('change', async () => {
     const minutes = Number(select('remote-expiry').value)
     const expiresAt = minutes === 0 ? null : Date.now() + minutes * 60 * 1000
     await API.remote.setConfig({ expiresAt })
     $id('remote-expiry-status').textContent = expiresAt === null ? '不会自动关闭;不用时请手动关闭。' : `将在 ${new Date(expiresAt).toLocaleString()} 自动关闭`
-    S.toast('远程访问过期策略已更新', 'ok')
+    toast('远程访问过期策略已更新', 'ok')
   })
   input('remote-port').addEventListener('change', async () => {
     await API.remote.setConfig({ port: Math.max(1024, Math.min(65535, Number(input('remote-port').value) || 3082)) })
@@ -2050,13 +1548,13 @@ function bindRemote(): void {
     const token = Array.from(crypto.getRandomValues(new Uint8Array(16))).map((b) => b.toString(16).padStart(2, '0')).join('')
     await API.remote.setConfig({ token })
     await loadRemoteConfig()
-    S.toast('令牌已重新生成', 'ok')
+    toast('令牌已重新生成', 'ok')
   })
   $id('remote-preset-roots').addEventListener('change', async () => {
     const roots = ($id('remote-preset-roots') as HTMLTextAreaElement).value
       .split('\n').map((s) => s.trim()).filter((s) => s !== '')
     await API.remote.setConfig({ presetWorkspaceRoots: roots })
-    S.toast('预设工作区根目录已保存', 'ok')
+    toast('预设工作区根目录已保存', 'ok')
   })
   $id('btn-preset-pick').addEventListener('click', async () => {
     const picked = await API.dialog.pickDirectories()
@@ -2073,12 +1571,12 @@ function bindRemote(): void {
       }
     }
     if (added === 0) {
-      S.toast('所选目录已在列表中', 'ok')
+      toast('所选目录已在列表中', 'ok')
       return
     }
     el.value = existing.join('\n')
     await API.remote.setConfig({ presetWorkspaceRoots: existing })
-    S.toast(`已添加 ${added} 个预设根目录`, 'ok')
+    toast(`已添加 ${added} 个预设根目录`, 'ok')
   })
   // 监听地址:仅局域网 = 自动选当前第一个局域网 IP(换网络后需重新启用)。
   select('remote-bind').addEventListener('change', async () => {
@@ -2088,41 +1586,42 @@ function bindRemote(): void {
       const addresses = await API.remote.lanAddresses()
       bindHost = addresses[0] ?? '0.0.0.0'
       if (bindHost === '0.0.0.0') {
-        S.toast('未检测到局域网地址,保持全部网卡监听', 'error')
+        toast('未检测到局域网地址,保持全部网卡监听', 'error')
         select('remote-bind').value = '0.0.0.0'
         return
       }
     }
     await API.remote.setConfig({ bindHost })
     await renderRemoteBindStatus(bindHost)
-    S.toast(bindHost === '0.0.0.0' ? '已改为监听全部网卡' : `已改为仅监听 ${bindHost}`, 'ok')
+    toast(bindHost === '0.0.0.0' ? '已改为监听全部网卡' : `已改为仅监听 ${bindHost}`, 'ok')
   })
   $id('btn-remote-pause').addEventListener('click', async () => {
     await API.remote.setPaused(true)
     renderRemotePause(true)
-    S.toast('远程访问已暂停,所有连接已断开', 'ok')
+    toast('远程访问已暂停,所有连接已断开', 'ok')
   })
   $id('btn-remote-resume').addEventListener('click', async () => {
     await API.remote.setPaused(false)
     renderRemotePause(false)
     await renderQr()
-    S.toast('远程访问已恢复', 'ok')
+    toast('远程访问已恢复', 'ok')
   })
   input('remote-pause-on-lock').addEventListener('change', async () => {
     await API.remote.setConfig({ pauseOnLock: input('remote-pause-on-lock').checked })
-    S.toast(input('remote-pause-on-lock').checked ? '已开启:锁屏/睡眠时自动暂停远程访问' : '已关闭自动暂停', 'ok')
+    toast(input('remote-pause-on-lock').checked ? '已开启:锁屏/睡眠时自动暂停远程访问' : '已关闭自动暂停', 'ok')
   })
   input('remote-https').addEventListener('change', async () => {
     const https = input('remote-https').checked
     await API.remote.setConfig({ https })
     await loadRemoteConfig()
-    S.toast(https ? '已启用 HTTPS:手机需信任自签证书(首次访问 https:// 地址时手动信任),之后可注册离线外壳' : '已关闭 HTTPS,回到明文 HTTP(浏览器标签页模式)', 'ok')
+    toast(https ? '已启用 HTTPS:手机需信任自签证书(首次访问 https:// 地址时手动信任),之后可注册离线外壳' : '已关闭 HTTPS,回到明文 HTTP(浏览器标签页模式)', 'ok')
   })
 }
 
 function bindQQ(): void {
+  bindQQTarget()
   const qqConfigFail = (error: unknown): void => {
-    S.toast(`QQ 设置保存失败:${error instanceof Error ? error.message : String(error)}`, 'error')
+    toast(`QQ 设置保存失败:${error instanceof Error ? error.message : String(error)}`, 'error')
     void loadQQConfig()
   }
   input('qq-enabled').addEventListener('change', async () => {
@@ -2150,7 +1649,7 @@ function bindQQ(): void {
       await API.qq.setConfig({ enabled: true, acknowledgedFriendSetting: true })
       qqFriendSettingAcknowledged = true
       await loadQQConfig()
-      S.toast('QQ 机器人已启用', 'ok')
+      toast('QQ 机器人已启用', 'ok')
     } catch (error) { qqConfigFail(error) }
   })
   input('qq-appid').addEventListener('change', async () => {
@@ -2174,21 +1673,20 @@ function bindQQ(): void {
   input('qq-report').addEventListener('change', async () => {
     try {
       await API.qq.setConfig({ report: input('qq-report').checked })
-      S.toast(input('qq-report').checked ? '已开启主动汇报(完成/失败/审批/提问)' : '已关闭主动汇报', 'ok')
+      toast(input('qq-report').checked ? '已开启主动汇报(完成/失败/审批/提问)' : '已关闭主动汇报', 'ok')
     } catch (error) { qqConfigFail(error) }
   })
 }
 
-function bindWorkbench(): void {
+function bindBudget(): void {
   $id('usage-multiplier').addEventListener('change', async () => {
     const value = Number(($id('usage-multiplier') as HTMLInputElement).value)
     if (!Number.isFinite(value) || value <= 0) {
-      S.toast('倍率必须是大于 0 的数字', 'error')
+      toast('倍率必须是大于 0 的数字', 'error')
       await loadUsageConfig()
       return
     }
-    if (await saveUsageConfig({ multiplier: value })) S.toast(`费用倍率已设为 ${value}(官方价 × ${value})`, 'ok')
-    await loadUsageReport()
+    if (await saveUsageConfig({ multiplier: value })) toast(`费用倍率已设为 ${value}(官方价 × ${value})`, 'ok')
   })
   // 预算:留空/0 = 不限额(默认),负数直接拒绝并回读。
   bindBudgetInput('usage-daily-budget', 'dailyBudget')
@@ -2196,76 +1694,9 @@ function bindWorkbench(): void {
   $id('usage-on-exceed').addEventListener('change', async () => {
     const value = select('usage-on-exceed').value === 'block' ? 'block' : 'notify'
     if (await saveUsageConfig({ onExceed: value })) {
-      S.toast(value === 'block' ? '已选择:超限后拒绝新的任务启动(机器人 / 队列 / 定时)' : '已选择:超限后只提醒,任务照常执行', 'ok')
+      toast(value === 'block' ? '已选择:超限后拒绝新的任务启动(机器人 / 队列 / 定时)' : '已选择:超限后只提醒,任务照常执行', 'ok')
     }
-    await loadUsageReport()
   })
-  $id('btn-usage-refresh').addEventListener('click', () => void loadUsageReport())
-  $id('btn-health-refresh').addEventListener('click', () => void loadHealth())
-  $id('btn-health-manage').addEventListener('click', () => switchView('workspaces'))
-  // 概览统计卡点击滚动到对应面板。
-  const statScrollMap: Array<[string, string]> = [
-    ['stat-interactions', 'interaction-list'],
-    ['stat-running', 'activity-list'],
-    ['stat-usage', 'usage-report'],
-  ]
-  statScrollMap.forEach(([statId, targetId]) => {
-    $id(statId).parentElement?.addEventListener('click', () => {
-      document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    })
-  })
-  $id('btn-queue-refresh').addEventListener('click', () => void loadQueue())
-  // 清理已结束的条目:活动/队列堆积会让人找不到当前在跑的东西。
-  // 一律只清终态 —— 运行中/等待中的记录若被删掉,用户就再没有入口看到并停止它。
-  $id('btn-activity-clear').addEventListener('click', () => {
-    void API.activity.clearFinished().then(async (result) => {
-      S.toast(result.removed > 0 ? `已清除 ${result.removed} 条已结束的活动` : '没有可清除的已结束活动', result.removed > 0 ? 'ok' : 'error')
-      await loadActivities()
-    }).catch((error: unknown) => {
-      S.toast(`清除失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-    })
-  })
-  $id('btn-queue-clear').addEventListener('click', () => {
-    void API.queue.clearFinished().then(async (result) => {
-      S.toast(result.removed > 0 ? `已清除 ${result.removed} 条已结束的队列记录` : '没有可清除的已结束记录', result.removed > 0 ? 'ok' : 'error')
-      await loadQueue()
-    }).catch((error: unknown) => {
-      S.toast(`清除失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-    })
-  })
-  $id('btn-task-history-clear').addEventListener('click', () => {
-    // 任务记录是本地历史,清空不可逆,先确认。
-    if (!window.confirm('清空全部任务记录?\n\n这只删除本地历史列表,不影响正在运行的任务与会话。')) return
-    void API.tasks.clearHistory().then(async (result) => {
-      S.toast(result.removed > 0 ? `已清空 ${result.removed} 条任务记录` : '任务记录本来就是空的', 'ok')
-      await loadTaskHistory()
-    }).catch((error: unknown) => {
-      S.toast(`清空失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-    })
-  })
-  $id('ad-close').addEventListener('click', () => $id('activity-detail').classList.add('hidden'))
-  // 弹层背景点击关闭。
-  $id('activity-detail').addEventListener('click', (event) => {
-    if (event.target === $id('activity-detail')) $id('activity-detail').classList.add('hidden')
-  })
-  // Esc 关闭抽屉/弹层。
-  document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return
-    if (!$id('wall-editor').classList.contains('hidden')) { closeWallpaperEditor(); return }
-    if (!$id('qq-gate').classList.contains('hidden')) { $id('qq-gate').classList.add('hidden'); return }
-    if (!$id('activity-detail').classList.contains('hidden')) { $id('activity-detail').classList.add('hidden'); return }
-    if (!$id('drawer').classList.contains('hidden')) closeDrawer()
-  })
-  $id('btn-interactions-refresh').addEventListener('click', () => void loadInteractions())
-  $id('btn-activity-refresh').addEventListener('click', () => void loadActivities())
-  $id('btn-activity-stop-all').addEventListener('click', () => void stopAllActivities())
-  $id('btn-audit-refresh').addEventListener('click', () => void loadAudit())
-  $id('btn-audit-export').addEventListener('click', async () => { const path = await API.audit.export(); if (path !== null) S.toast(`审计记录已导出:${path}`, 'ok') })
-  $id('btn-audit-clear').addEventListener('click', async () => { await API.audit.clear(); await loadAudit(); S.toast('审计记录已清空', 'ok') })
-  $id('btn-memory-load').addEventListener('click', () => void loadMemory())
-  $id('btn-memory-save').addEventListener('click', () => void saveMemory())
-  $id('btn-memory-clear').addEventListener('click', () => void clearMemory())
-  $id('btn-memory-suggest').addEventListener('click', () => void suggestMemory())
 }
 
 function bindNotifications(): void {
@@ -2310,7 +1741,7 @@ function bindMaintenance(): void {
 function bindBotPrompt(): void {
   $id('bot-chat-prompt').addEventListener('change', async () => {
     await API.bot.setConfig({ chatPrompt: ($id('bot-chat-prompt') as HTMLTextAreaElement).value.trim() })
-    S.toast('对话模式提示词已保存', 'ok')
+    toast('对话模式提示词已保存', 'ok')
   })
   // 机器人指令集(桌面端可查看)
   $id('btn-bot-help').addEventListener('click', async () => {
@@ -2396,7 +1827,7 @@ function bindQQOnboard(): void {
 
 function bindTelegram(): void {
   const tgConfigFail = (error: unknown): void => {
-    S.toast(`Telegram 设置保存失败:${error instanceof Error ? error.message : String(error)}`, 'error')
+    toast(`Telegram 设置保存失败:${error instanceof Error ? error.message : String(error)}`, 'error')
     void loadTelegramConfig()
   }
   input('tg-enabled').addEventListener('change', async () => {
@@ -2424,12 +1855,12 @@ function bindTelegram(): void {
   input('tg-report').addEventListener('change', async () => {
     try {
       await API.telegram.setConfig({ report: input('tg-report').checked })
-      S.toast(input('tg-report').checked ? '已开启主动汇报(完成/失败/审批/提问)' : '已关闭主动汇报', 'ok')
+      toast(input('tg-report').checked ? '已开启主动汇报(完成/失败/审批/提问)' : '已关闭主动汇报', 'ok')
     } catch (error) { tgConfigFail(error) }
   })
   $id('btn-tg-bind').addEventListener('click', async () => {
     const result = await API.telegram.bindStart()
-    S.toast(result.message, result.ok ? 'ok' : 'error')
+    toast(result.message, result.ok ? 'ok' : 'error')
     await loadTelegramConfig()
     if (result.ok) startTgBindPoll()
   })
@@ -2437,16 +1868,16 @@ function bindTelegram(): void {
     try {
       const diag = await API.telegram.diag()
       if (diag.bindOffer === null) {
-        S.toast('没有待确认的 ID,请重新开始绑定', 'error')
+        toast('没有待确认的 ID,请重新开始绑定', 'error')
         return
       }
       input('tg-users').value = String(diag.bindOffer)
       await API.telegram.setConfig({ allowedUserIds: String(diag.bindOffer) })
       clearTgBindTimer()
-      S.toast(`已绑定 ID ${diag.bindOffer},机器人启用(仅服务该 ID)`, 'ok')
+      toast(`已绑定 ID ${diag.bindOffer},机器人启用(仅服务该 ID)`, 'ok')
       await loadTelegramConfig()
     } catch (error) {
-      S.toast('绑定失败:' + String(error), 'error')
+      toast('绑定失败:' + String(error), 'error')
     }
   })
   $id('btn-tg-bind-cancel').addEventListener('click', async () => {
@@ -2461,15 +1892,11 @@ function bindUpdate(): void {
     $id('update-info').textContent = '正在检查更新…'
     try {
       const info = await API.updater.check()
-      const hasUpdate = info.hasUpdate === true
-      $id('update-info').textContent = hasUpdate
-        ? `发现新版本 v${info.latest}(当前 v${info.current})`
-        : `已是最新版本 v${info.current}`
-      $id('btn-open-release').classList.toggle('hidden', !hasUpdate)
-      if (hasUpdate) S.toast(`发现新版本 v${info.latest}`, 'ok')
+      displayUpdate(info)
+      if (info.hasUpdate) toast(`发现新版本 v${info.latest}`, 'ok')
     } catch (error) {
       $id('update-info').textContent = '检查失败,请检查网络'
-      S.toast(`检查更新失败:${String(error)}`, 'error')
+      toast(`检查更新失败:${String(error)}`, 'error')
     }
   })
   $id('btn-open-release').addEventListener('click', () => void API.updater.openRelease())
@@ -2477,9 +1904,9 @@ function bindUpdate(): void {
     const autoCheck = input('upd-autocheck').checked
     try {
       await API.updater.setConfig({ autoCheck })
-      S.toast(autoCheck ? '已开启启动时自动检查更新' : '已关闭自动检查更新', 'ok')
+      toast(autoCheck ? '已开启启动时自动检查更新' : '已关闭自动检查更新', 'ok')
     } catch {
-      S.toast('更新设置未保存，请检查数据目录是否可写。', 'error')
+      toast('更新设置未保存，请检查数据目录是否可写。', 'error')
       await loadUpdateInfo()
     }
   })
@@ -2510,20 +1937,20 @@ function bindScreensaver(): void {
     void saveScreensaverConfig({ idleMinutes: Math.max(1, Number(input('ss-idle').value) || 5) }))
   $id('btn-ss-now').addEventListener('click', () => {
     void API.screensaver.activate().then(() => {
-      S.toast('AI 屏保已启动,移动鼠标或按键退出', 'ok')
+      toast('AI 屏保已启动,点击或按键退出', 'ok')
     }).catch((error: unknown) => {
-      S.toast(`启动失败:${error instanceof Error ? error.message : String(error)}`, 'error')
+      toast(`启动失败:${error instanceof Error ? error.message : String(error)}`, 'error')
     })
   })
   $id('btn-ss-register').addEventListener('click', () => {
     void API.screensaver.registerSystem().then((result) => {
-      S.toast(result.message, result.ok ? 'ok' : 'error')
+      toast(result.message, result.ok ? 'ok' : 'error')
       void loadRegistered()
     })
   })
   $id('btn-ss-unregister').addEventListener('click', () => {
     void API.screensaver.unregisterSystem().then((result) => {
-      S.toast(result.message, result.ok ? 'ok' : 'error')
+      toast(result.message, result.ok ? 'ok' : 'error')
       void loadRegistered()
     })
   })
@@ -2544,7 +1971,7 @@ function bind(): void {
   bindHarness()
   bindRemote()
   bindQQ()
-  bindWorkbench()
+  bindBudget()
   bindNotifications()
   bindMaintenance()
   bindBotPrompt()
@@ -2554,7 +1981,6 @@ function bind(): void {
   bindAppearance()
   bindScreensaver()
   bindHarnessConfig()
-  bindOnboarding()
 }
 
 /**
@@ -2565,108 +1991,17 @@ async function showRecoveryNotice(): Promise<void> {
   try {
     const notice = await API.app.recoveryNotice()
     if (notice === null || notice === '') return
-    S.toast(notice, 'error')
+    toast(notice, 'error')
   } catch {
     // 提示获取失败不影响其它功能。
   }
 }
 
-/** 在设置面板显示当前构建版本与 commit,便于发现「跑的是旧包」的情况。 */
-async function showBuildInfo(): Promise<void> {
-  try {
-    const info = await API.app.info()
-    const el = $id('update-info')
-    if (el === null) return
-    const suffix = info.commit !== '' && info.commit !== undefined ? ` · ${info.commit}` : ''
-    el.textContent = `当前版本 v${info.version}${suffix}`
-  } catch {
-    // 版本信息获取失败不影响其它功能。
-  }
-}
-
-/** 顶栏常驻状态条:运行中活动 / 今日 Token / 已连接远程设备,免发指令、免翻设置。 */
-async function refreshStatusBar(): Promise<void> {
-  try {
-    const activities = await API.activity.list()
-    const running = activities.filter((item) => item.status === 'running' || item.status === 'queued' || item.status === 'waiting').length
-    const runningEl = $id('ts-running')
-    runningEl.textContent = `▶ ${running}`
-    runningEl.classList.toggle('ts-active', running > 0)
-  } catch { /* 加载失败保留占位 */ }
-  try {
-    const usage = await API.usage.report()
-    const total = usage?.tokens?.total ?? 0
-    const tokensEl = $id('ts-tokens')
-    tokensEl.textContent = total > 0 ? `💰 ${total >= 1000 ? `${(total / 1000).toFixed(1)}K` : String(total)}` : '💰 0'
-    tokensEl.classList.toggle('ts-active', total > 0)
-  } catch { /* 加载失败保留占位 */ }
-  try {
-    const known = await API.remote.approvedDevices()
-    const devicesEl = $id('ts-devices')
-    devicesEl.textContent = `📱 ${known.length}`
-    devicesEl.classList.toggle('ts-active', known.length > 0)
-  } catch { /* 加载失败保留占位 */ }
-}
-
-/** 首启引导:检测 harness 就绪 + 模型已配,更新三步清单状态;已完成则隐藏。 */
-async function refreshOnboarding(): Promise<void> {
-  const panel = $id('onboarding')
-  try {
-    const done = await API.onboarding.get()
-    if (done) { panel.classList.add('hidden'); return }
-  } catch { return }
-  panel.classList.remove('hidden')
-  try {
-    const status = await API.harness.getStatus()
-    const ready = status.state === 'running'
-    const statusEl = $id('ob-harness-status')
-    const numEl = $id('ob-num-harness')
-    if (ready) {
-      statusEl.textContent = '已就绪 ✓(harness 由桌面端自动托管启动)'
-      statusEl.classList.remove('ob-warn')
-      numEl.classList.add('ob-ok')
-    } else {
-      statusEl.textContent = status.state === 'error'
-        ? `需处理:${status.error ?? '未知错误'}`
-        : '启动中…(桌面端自动拉起 harness,若长时间未就绪请确认已安装 Node.js)'
-      statusEl.classList.add('ob-warn')
-    }
-  } catch { /* 忽略 */ }
-  try {
-    const models = await API.models.list()
-    const hasModel = models.groups.length > 0
-    const statusEl = $id('ob-model-status')
-    const numEl = $id('ob-num-model')
-    if (hasModel) {
-      statusEl.textContent = `已配置 ${models.groups.length} 组模型 ✓`
-      statusEl.classList.remove('ob-warn')
-      numEl.classList.add('ob-ok')
-    } else {
-      statusEl.textContent = '在 Harness 的「设置 → 模型」添加供应商和 API Key'
-      statusEl.classList.add('ob-warn')
-    }
-  } catch { /* 忽略 */ }
-}
-
-function bindOnboarding(): void {
-  $id('btn-onboarding-close').addEventListener('click', () => $id('onboarding').classList.add('hidden'))
-  $id('btn-ob-done').addEventListener('click', async () => {
-    await API.onboarding.complete()
-    $id('onboarding').classList.add('hidden')
-  })
-  $id('btn-ob-goto-model').addEventListener('click', () => showSettings('models'))
-}
-
 function init(): void {
   bind()
-  void showBuildInfo()
   void showRecoveryNotice()
   void refreshStatus()
   setInterval(() => void refreshStatus(), 2000)
-  void refreshStatusBar()
-  setInterval(() => void refreshStatusBar(), 10_000)
-  void refreshOnboarding()
-  setInterval(() => void refreshOnboarding(), 10_000)
   void loadAppearance()
   initPet()
 }
@@ -2674,17 +2009,18 @@ function init(): void {
 // ---- 桌面宠物(小鲸鱼) ----
 
 let petBusy = false
-let petVisible = localStorage.getItem('dsh-pet') !== '0'
+let petVisible = localStorage.getItem('dsh-pet') === '1'
 
 function initPet(): void {
   const canvas = $id('pet-canvas') as HTMLCanvasElement
   const ctx = canvas.getContext('2d')
   if (ctx === null) return
-  if (!petVisible) canvas.classList.add('hidden')
-  else canvas.classList.remove('hidden')
+  const toggle = input('pet-enabled')
+  toggle.checked = petVisible
+  canvas.classList.toggle('hidden', !petVisible)
 
-  let x = canvas.offsetWidth / 2
-  let y = canvas.offsetHeight / 2
+  const x = canvas.width / 2
+  const y = canvas.height / 2
   let t = 0
   let dragging = false
   let dx = 0
@@ -2696,6 +2032,7 @@ function initPet(): void {
   let whaleReady = false
   whaleImg.onload = () => { whaleReady = true }
 
+  let animation = 0
   const draw = (): void => {
     t += 0.05
     const speed = petBusy ? 2.2 : 0.8
@@ -2714,40 +2051,40 @@ function initPet(): void {
       ctx.fillStyle = '#2f6fb2'
       ctx.beginPath()
       ctx.moveTo(-22, 0)
-    ctx.lineTo(-36, -12 + Math.sin(t * speed * 2) * 4)
-    ctx.lineTo(-36, 12 + Math.sin(t * speed * 2 + 1) * 4)
-    ctx.closePath()
-    ctx.fill()
-    // 身体
-    const grad = ctx.createLinearGradient(-20, -14, 20, 14)
-    grad.addColorStop(0, '#3d7fd4')
-    grad.addColorStop(1, '#1f4e8c')
-    ctx.fillStyle = grad
-    ctx.beginPath()
-    ctx.ellipse(0, 0, 24, 15, 0, 0, Math.PI * 2)
-    ctx.fill()
-    // 鳍
-    ctx.fillStyle = '#2a62ab'
-    ctx.beginPath()
-    ctx.moveTo(2, 8)
-    ctx.quadraticCurveTo(12, 14, 18, 8)
-    ctx.quadraticCurveTo(10, 6, 2, 8)
-    ctx.fill()
-    // 眼睛
-    ctx.fillStyle = '#fff'
-    ctx.beginPath()
-    ctx.arc(12, -4, 5.5, 0, Math.PI * 2)
-    ctx.fill()
-    ctx.fillStyle = '#12233f'
-    ctx.beginPath()
-    ctx.arc(13.5, -4, 2.6, 0, Math.PI * 2)
-    ctx.fill()
-    // 腮红/嘴
-    ctx.strokeStyle = '#7fb2e8'
-    ctx.lineWidth = 1.4
-    ctx.beginPath()
-    ctx.arc(15, 3, 4, -0.4, 0.9)
-    ctx.stroke()
+      ctx.lineTo(-36, -12 + Math.sin(t * speed * 2) * 4)
+      ctx.lineTo(-36, 12 + Math.sin(t * speed * 2 + 1) * 4)
+      ctx.closePath()
+      ctx.fill()
+      // 身体
+      const grad = ctx.createLinearGradient(-20, -14, 20, 14)
+      grad.addColorStop(0, '#3d7fd4')
+      grad.addColorStop(1, '#1f4e8c')
+      ctx.fillStyle = grad
+      ctx.beginPath()
+      ctx.ellipse(0, 0, 24, 15, 0, 0, Math.PI * 2)
+      ctx.fill()
+      // 鳍
+      ctx.fillStyle = '#2a62ab'
+      ctx.beginPath()
+      ctx.moveTo(2, 8)
+      ctx.quadraticCurveTo(12, 14, 18, 8)
+      ctx.quadraticCurveTo(10, 6, 2, 8)
+      ctx.fill()
+      // 眼睛
+      ctx.fillStyle = '#fff'
+      ctx.beginPath()
+      ctx.arc(12, -4, 5.5, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#12233f'
+      ctx.beginPath()
+      ctx.arc(13.5, -4, 2.6, 0, Math.PI * 2)
+      ctx.fill()
+      // 腮红/嘴
+      ctx.strokeStyle = '#7fb2e8'
+      ctx.lineWidth = 1.4
+      ctx.beginPath()
+      ctx.arc(15, 3, 4, -0.4, 0.9)
+      ctx.stroke()
     }
     ctx.restore()
 
@@ -2768,40 +2105,43 @@ function initPet(): void {
         ctx.stroke()
       }
     }
-    requestAnimationFrame(draw)
+    animation = requestAnimationFrame(draw)
   }
   const bubbles: Array<{ by: number; bx: number; r: number }> = []
-  requestAnimationFrame(draw)
+  if (petVisible) animation = requestAnimationFrame(draw)
 
   // 拖动(移动 canvas 元素本身,绘制坐标保持中心)
   canvas.addEventListener('pointerdown', (e) => {
     dragging = true
-    dx = e.clientX - 70
-    dy = e.clientY - 60
+    const rect = canvas.getBoundingClientRect()
+    dx = e.clientX - rect.left
+    dy = e.clientY - rect.top
     canvas.setPointerCapture(e.pointerId)
   })
   canvas.addEventListener('pointermove', (e) => {
     if (!dragging) return
-    canvas.style.left = `${e.clientX - dx}px`
-    canvas.style.top = `${e.clientY - dy}px`
+    canvas.style.left = `${Math.max(0, Math.min(innerWidth - canvas.offsetWidth, e.clientX - dx))}px`
+    canvas.style.top = `${Math.max(0, Math.min(innerHeight - canvas.offsetHeight, e.clientY - dy))}px`
     canvas.style.right = 'auto'
     canvas.style.bottom = 'auto'
   })
-  canvas.addEventListener('pointerup', () => { dragging = false })
-  canvas.addEventListener('dblclick', () => {
-    petVisible = !petVisible
+  canvas.addEventListener('lostpointercapture', () => { dragging = false })
+  canvas.addEventListener('dblclick', () => toggle.click())
+  toggle.addEventListener('change', () => {
+    petVisible = toggle.checked
     localStorage.setItem('dsh-pet', petVisible ? '1' : '0')
     canvas.classList.toggle('hidden', !petVisible)
+    cancelAnimationFrame(animation)
+    if (petVisible) {
+      place()
+      animation = requestAnimationFrame(draw)
+    }
   })
   // 常驻右下角(未拖动时)
   const place = (): void => {
     if (dragging) return
-    canvas.style.left = 'auto'
-    canvas.style.top = 'auto'
-    canvas.style.right = '18px'
-    canvas.style.bottom = '14px'
-    x = canvas.offsetWidth / 2
-    y = canvas.offsetHeight / 2
+    // 恢复 CSS 定义的位置，保留窄窗口的缩放和边距。
+    for (const property of ['left', 'top', 'right', 'bottom']) canvas.style.removeProperty(property)
   }
   place()
   window.addEventListener('resize', place)

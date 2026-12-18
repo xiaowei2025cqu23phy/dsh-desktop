@@ -57,6 +57,12 @@ const harness = { client: () => ({}), status: () => ({ state: 'stopped' }), base
   }
   check('网关监听就绪', port !== null, true)
 
+  const preflight = await fetch(`http://127.0.0.1:${port}/api/rpc`, {
+    method: 'OPTIONS', headers: { origin: `http://127.0.0.1:${port}` },
+  })
+  const allowed = preflight.headers.get('access-control-allow-headers') ?? ''
+  check('浏览器预检允许设备标识与名称', ['x-dsh-device', 'x-dsh-device-label'].every(key => allowed.split(/,\s*/).includes(key)), true)
+
   const ticketRes = await fetch(`http://127.0.0.1:${port}/api/events/ticket`, {
     method: 'POST',
     headers: { authorization: 'Bearer test-token', 'x-dsh-device': 'dev-A' },

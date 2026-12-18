@@ -272,24 +272,10 @@ export class RemoteGateway {
     const host = addresses[0] ?? '127.0.0.1'
     const config = this.getConfig()
     // 用查询参数传递:部分扫码应用(如微信)会丢弃 URL fragment,导致参数丢失。
-    // 这是一次性配对链接(二维码):扫码即绑定本机,PWA 读取后立即 replaceState 清除地址栏;
-    // 网关无访问日志,Token 不会落盘。配对后所有数据请求都改用 Authorization header,不再带 token。
+    // 这是含访问令牌的配对链接。PWA 读取后清除地址栏，API 请求改用 Authorization。
     const scheme = config.https === true ? 'https' : 'http'
     const server = `${scheme}://${host}:${config.port}`
     return `${server}/?server=${encodeURIComponent(server)}&token=${encodeURIComponent(config.token)}`
-  }
-
-  /** 二维码 data URL(主进程用 qrcode 生成,渲染进程直接显示)。 */
-  async qrDataUrl(): Promise<string | null> {
-    const config = this.getConfig()
-    if (!config.enabled || config.token === '') return null
-    try {
-      const QRCode = require('qrcode') as { toDataURL: (text: string, opts?: object) => Promise<string> }
-      return await QRCode.toDataURL(this.pairUrl(), { width: 180, margin: 1 })
-    } catch (error) {
-      console.error('[gateway] 二维码生成失败:', error)
-      return null
-    }
   }
 
   /** 为每个局域网地址生成配对二维码(手机连哪个网络就扫哪个)。 */
@@ -531,9 +517,9 @@ export class RemoteGateway {
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       const url = new URL(req.url ?? '/', 'http://remote.local')
-      // CORS:手机 PWA 与网关不同源。
+      // 手动连接另一台网关时，允许浏览器预检设备标识与名称。
       res.setHeader('Access-Control-Allow-Origin', '*')
-      res.setHeader('Access-Control-Allow-Headers', 'content-type, authorization')
+      res.setHeader('Access-Control-Allow-Headers', 'content-type, authorization, x-dsh-device, x-dsh-device-label')
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
       if (this.config.get().remote.paused === true) {
         // 桌面端暂停期间一律拒绝(通常服务器已停止,这里是竞态窗口内的兜底)。
@@ -616,7 +602,7 @@ export class RemoteGateway {
         })
         return
       }
-      // PWA 客户端诊断上报(历史加载失败等浏览器侧错误,写审计供本地排查)。
+      // 兼容旧客户端的诊断上报。
       if (req.method === 'POST' && path === '/api/diag' && this.authorization(url, req) === 'ok') {
         const chunks: Buffer[] = []
         for await (const chunk of req) {
@@ -1089,7 +1075,7 @@ export class RemoteGateway {
     this.json(res, 403, { error: `action not allowed: ${String(body.action)}` })
   }
 
-  /** 定时任务列表(PWA 查看)。 */
+  /** 定时任务列表（保留网关接口）。 */
   private serveTaskList(url: URL, req: IncomingMessage, res: ServerResponse): void {
     if (!this.authorized(url, req)) {
       this.json(res, 401, { error: 'unauthorized' })
@@ -1174,19 +1160,7 @@ export class RemoteGateway {
     return roots
   }
 
-  /** 列出目录内容(单层;目录在前,文件带大小,最多 200 项)。 */
-  /** 读取工作区 Git 变更摘要与受限 diff(只读)。 */
-  async changesReport(path: string, diff = false): Promise<Record<string, unknown>> {
-    if (!(await this.fsAllowed(path))) throw new Error('path not allowed')
-    const args = diff ? ['-C', path, 'diff', '--no-ext-diff', '--stat', '--', '.'] : ['-C', path, 'status', '--short']
-    const summary = execFileSync('git', args, { encoding: 'utf8', timeout: 5000, maxBuffer: 128 * 1024, windowsHide: true })
-    if (!diff) return { path, status: summary.slice(0, 16000) }
-    const text = execFileSync('git', ['-C', path, 'diff', '--no-ext-diff', '--', '.'], { encoding: 'utf8', timeout: 5000, maxBuffer: 128 * 1024, windowsHide: true })
-    return { path, summary: summary.slice(0, 16000), diff: text.slice(0, 64 * 1024), truncated: text.length > 64 * 1024 }
-  }
-
-  /** 桌面端首次从设置切到工作区时，Web 插件可能还在加载，沿用目录读取的超时。 */
-  async healthReport(timeoutMs?: number): Promise<Array<{ workspaceId: string | null; title: string; path: string; exists: boolean; readable: boolean; writable: boolean; freeBytes: number | null; sessions: number | null }>> {
+  private async healthReport(timeoutMs: number): Promise<Array<{ workspaceId: string | null; title: string; path: string; exists: boolean; readable: boolean; writable: boolean; freeBytes: number | null; sessions: number | null }>> {
     const workspaces = await this.harness.client().rpc<{ items: Array<{ workspaceId?: string; title?: string; path?: string; sessionIds?: string[] }> }>('workspace.list', {}, timeoutMs)
     return (workspaces.items ?? []).map((workspace) => {
       const path = workspace.path ?? ''
@@ -1529,7 +1503,7 @@ export class RemoteGateway {
     }
   }
 
-  /** 可用的手机壁纸列表(内置包 + 用户本地包 + 自定义壁纸;带缩略图,供 PWA 选择)。 */
+  /** 可用的手机壁纸列表(内置包 + 用户本地包 + 自定义壁纸;带缩略图，保留旧客户端接口)。 */
   private serveWallpaperList(url: URL, req: IncomingMessage, res: ServerResponse): void {
     if (!this.authorized(url, req)) {
       this.json(res, 401, { error: 'unauthorized' })
@@ -1651,7 +1625,7 @@ export class RemoteGateway {
     this.json(res, 200, { ok: true, path: file })
   }
 
-  /** 手机 PWA 背景壁纸:与桌面端主窗口壁纸保持一致。 */
+  /** 优先提供手机壁纸，未设置时沿用主窗口图片。 */
   private serveWallpaper(res: ServerResponse): void {
     const appearance = this.config.get().appearance
     const file = appearance.phone.path ?? appearance.window.path
@@ -1699,7 +1673,7 @@ export class RemoteGateway {
     const unsubscribe = this.events.subscribe((frame) => {
       if (res.destroyed) return
       res.write(`data: ${JSON.stringify(frame)}\n\n`)
-    })
+    }, { replayPending: true })
     // SSE 心跳:每 15s 发一行注释 ping,防止中间代理/手机休眠静默关闭半开连接(客户端据此判断连接存活)。
     const heartbeat = setInterval(() => {
       if (!res.destroyed) res.write(': ping\n\n')

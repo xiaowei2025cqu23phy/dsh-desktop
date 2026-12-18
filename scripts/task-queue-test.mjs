@@ -216,6 +216,8 @@ function turnEnd(processor, sessionId, kind, extra = {}) {
   turnEnd(processor, 'session-test-1', 'error', { message: '失败' })
   log.length = 0
   const reply = await processor.handleText('telegram', '42', `重试 ${id}`, undefined)
+  const missing = await processor.handleText('telegram', '42', '重试 unknown-id', undefined)
+  check('未找到任务时提示可用的会话指令', missing.includes('「会话」') && !missing.includes('任务记录'), true)
   check('指令重试返回', reply.includes('已重新执行'), true)
   check('指令重试走队列 prompt', log.filter(([kind, method]) => kind === 'rpc' && method === 'session.prompt').length, 1)
 }

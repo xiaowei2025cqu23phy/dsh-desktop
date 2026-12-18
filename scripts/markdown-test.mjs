@@ -11,7 +11,7 @@
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
-const { renderMarkdown } = require('../dist/remote/pure.js')
+const { renderMarkdown, blocksParts } = require('../dist/remote/pure.js')
 
 let failures = 0
 function check(name, actual, expected) {
@@ -104,6 +104,18 @@ contains('行内代码', renderMarkdown('运行 `npm test`'), '<code>npm test</c
 check('空输入返回空串', renderMarkdown(''), '')
 check('null 输入不抛异常', renderMarkdown(null), '')
 check('数字输入可用', renderMarkdown(42), '<p>42</p>')
+
+// 增量文本与历史消息使用同一套格式化规则。
+contains('行内代码中的星号保持原文', renderMarkdown('`**原文**`'), '<code>**原文**</code>')
+notContains('不激活脚本链接', renderMarkdown('[运行](javascript:alert(1))'), '<a ')
+notContains('原始 HTML 不进入代码块', renderMarkdown('```html\n<img onerror=alert(1)>\n```'), '<img')
+check('隐藏推理内容与非图片数据', blocksParts([
+  { type: 'reasoning-text', text: '隐藏' }, { type: 'text', text: '第一行' },
+  { type: 'other', content: [{ type: 'thinking', text: '隐藏' }, { type: 'text', text: '第二行' }] },
+  { type: 'image', data: 'data:text/html;base64,QQ==' },
+]), { text: '第一行\n第二行', images: [] })
+check('保留图片附件引用', blocksParts([{ type: 'image', attachment: { attachmentId: 'x', name: '海报' } }]),
+  { text: '', images: [{ attachment: { attachmentId: 'x', name: '海报' }, name: '海报', mediaType: 'image/png' }] })
 
 if (failures > 0) {
   console.error(`\n${failures} 项失败`)

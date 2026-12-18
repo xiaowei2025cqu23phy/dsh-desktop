@@ -1,12 +1,12 @@
 {
   "name": "DSH Remote",
   "short_name": "DSH Remote",
-  "description": "DeepSeek Harness 手机遥控:远程收发消息、选择工作区、执行任务",
+  "description": "用手机连接 DeepSeek Harness 桌面端，继续工作区对话",
   "start_url": "./?source=pwa",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0b0e14",
-  "theme_color": "#0b0e14",
+  "background_color": "#090d1e",
+  "theme_color": "#090d1e",
   "icons": [
     {
       "src": "./icon-192.png",

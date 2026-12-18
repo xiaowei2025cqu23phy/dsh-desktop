@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
     const groups = [
       ['personal', ['wallpaper', 'screensaver', 'notifications', 'usage']],
       ['connections', ['remote', 'qq', 'telegram', 'webhook']],
-      ['maintenance', ['harness', 'backup', 'diagnostics', 'logs', 'updates']],
+      ['maintenance', ['harness', 'backup', 'diagnostics', 'updates']],
     ]
     const zh = {
       title: '桌面端',
@@ -24,10 +24,9 @@ window.__ModuleLoader__.load({
       qq: 'QQ 机器人', 'qq.hint': '扫码接入、访问权限与默认工作区',
       telegram: 'Telegram 机器人', 'telegram.hint': '绑定用户 ID，设置对话与主动汇报',
       webhook: 'Webhook 命令端点', 'webhook.hint': '查看本机地址和请求示例',
-      harness: 'Harness 服务', 'harness.hint': '设置启动命令、数据目录和工作目录，或重启服务',
+      harness: 'Harness 服务', 'harness.hint': '配置启动命令与目录，重启服务或查看日志',
       backup: '配置备份与恢复', 'backup.hint': '本地备份，导入或导出脱敏配置',
       diagnostics: '诊断与支持', 'diagnostics.hint': '收集并导出脱敏诊断报告',
-      logs: '服务日志', 'logs.hint': '查看启动与运行日志，打开数据目录或导出日志',
       updates: '软件更新', 'updates.hint': '启动时自动检查桌面端更新', 'updates.toggle': '启动时自动检查桌面端更新',
       saveFailed: '更改未保存。请重试，或检查桌面端数据目录是否可写。',
       failed: '操作未完成。按住 Shift 点击顶栏「设置」可直接打开桌面端设置。',
@@ -45,10 +44,9 @@ window.__ModuleLoader__.load({
       qq: 'QQ bot', 'qq.hint': 'Connect by QR code, manage access and choose a default workspace',
       telegram: 'Telegram bot', 'telegram.hint': 'Link a user ID and configure chats and status reports',
       webhook: 'Webhook endpoint', 'webhook.hint': 'View the endpoint address and a sample request',
-      harness: 'Harness service', 'harness.hint': 'Edit the launch command and directories or restart the service',
+      harness: 'Harness service', 'harness.hint': 'Configure startup and directories, restart the service or view logs',
       backup: 'Backup and restore', 'backup.hint': 'Back up locally or import and export sanitized preferences',
       diagnostics: 'Diagnostics and support', 'diagnostics.hint': 'Collect and export a sanitized diagnostic report',
-      logs: 'Service logs', 'logs.hint': 'View startup and runtime logs, open the data folder or export logs',
       updates: 'Software updates', 'updates.hint': 'Check for desktop updates at startup', 'updates.toggle': 'Check for desktop updates at startup',
       saveFailed: 'Could not save your changes. Try again or check that the desktop data folder is writable.',
       failed: 'Could not complete the action. Shift-click Settings in the top bar to open the desktop controls directly.',

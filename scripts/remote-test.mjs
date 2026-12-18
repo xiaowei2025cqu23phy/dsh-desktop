@@ -12,7 +12,7 @@ const token = process.argv[3] ?? ''
 if (token === '') {
   console.error('缺少访问令牌 —— 本脚本是集成测试,需要运行中的桌面端。')
   console.error('用法:node scripts/remote-test.mjs <baseUrl> <token>')
-  console.error('  令牌与地址在桌面端「设置 → 远程访问」里查看(地址用那里的局域网 URL)。')
+  console.error('  令牌与地址在桌面端「设置 → 桌面端 → 手机访问 (PWA)」里查看(地址用那里的局域网 URL)。')
   console.error(`  当前 baseUrl = ${base}`)
   process.exit(2)
 }

@@ -295,7 +295,7 @@ export class TelegramBotAdapter {
       if (this.bindOffer === null) {
         this.bindOffer = chatId
         console.log(`[telegram] 绑定窗口收到消息,ID=${chatId} 等待桌面端确认`)
-        await this.sendMessage(chatId, '✅ 已收到你的消息,绑定请求已送达电脑桌面端。\n请在桌面端「设置 → Telegram 机器人」点「确认填入并启动」。').catch(() => {})
+        await this.sendMessage(chatId, '✅ 已收到你的消息,绑定请求已送达电脑桌面端。\n请在桌面端「设置 → 桌面端 → Telegram 机器人」点「确认填入并启动」。').catch(() => {})
       }
       return
     }
@@ -306,7 +306,7 @@ export class TelegramBotAdapter {
         this.rememberDenied(chatId)
         await this.sendMessage(chatId,
           '⚠️ 未授权:本机器人只允许桌面端主人配置的用户 ID。\n' +
-          '若这是你自己的机器人:在电脑端「设置 → Telegram 机器人」把下面这个 ID 加入「允许的用户 ID」:\n' +
+          '若这是你自己的机器人:在电脑端「设置 → 桌面端 → Telegram 机器人」把下面这个 ID 加入「允许的用户 ID」:\n' +
           `<code>${chatId}</code>`).catch(() => {})
       }
       return

@@ -1,5 +1,5 @@
 /**
- * 主窗口:原生控制条(状态、模型切换、屏保控制)+ 内嵌 harness Web UI(webview)。
+ * 主窗口:原生控制条(模型切换、屏保、设置)+ 内嵌 harness Web UI(webview)。
  */
 
 import { BrowserWindow } from 'electron'

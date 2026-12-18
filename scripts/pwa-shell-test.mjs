@@ -1,122 +1,98 @@
-/**
- * PWA 端静态一致性检查(离线,不需要浏览器)。
- *
- * 为什么需要它:`src/remote/app.ts` 拆成多模块后由 esbuild 打包成单个 IIFE,
- * 而打包产物**不经过任何类型检查之外的行为验证**——真机验证要连手机。这个脚本用
- * 静态比对兜住"拆分/改动把东西弄丢了"这一类回归:
- *
- *   1. 产物可解析(node --check 级别);
- *   2. app.ts / 各模块引用的元素 id 必须都在 index.html 里存在(防拼写错、防删漏);
- *   3. index.html 的元素 id 必须被引用(防留下无人使用的死标记);
- *   4. 产物里必须保留几处关键行为标记(工具函数、SSE 票、壁纸、markdown 渲染);
- *   5. 每个模块都被真正打包进去(防止 import 被优化掉而功能静默消失)。
- *
- * 用法:node scripts/pwa-shell-test.mjs
- */
-
-import { readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+/** 离线核对手机外壳、esbuild 产物与网关协议。浏览器交互另由 check-ui.mjs 覆盖。 */
+import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { readFileSync, readdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
 
-let failures = 0
-function check(name, actual, expected) {
-  const a = JSON.stringify(actual)
-  const e = JSON.stringify(expected)
-  if (a === e) {
-    console.log(`✓ ${name}`)
-  } else {
-    failures++
-    console.log(`✗ ${name}\n    期望 ${e}\n    实际 ${a}`)
-  }
+const require = createRequire(import.meta.url)
+const { groupKey, groupSessions, parseAddress, EventDecoder } = require('../dist/remote/pure.js')
+const read = (path) => readFileSync(path, 'utf8')
+const html = read('src/remote/index.html')
+const css = read('src/remote/app.css')
+const bundle = read('dist/remote/app.js')
+const files = readdirSync('src/remote').filter(name => name.endsWith('.ts') && name !== 'pure.ts')
+const source = files.map(name => read('src/remote/' + name)).join('\n')
+
+execFileSync(process.execPath, ['--check', 'dist/remote/app.js'], { stdio: 'pipe' })
+execFileSync(process.execPath, ['--check', 'dist/remote/sw.js'], { stdio: 'pipe' })
+assert.ok(!read('dist/remote/sw.js').includes('__DSH_CACHE_VERSION__'))
+assert.equal(html, read('dist/remote/index.html'))
+assert.equal(css, read('dist/remote/app.css'))
+for (const file of files) {
+  assert.ok(bundle.includes('src/remote/' + file), '未打包模块 ' + file)
 }
 
-const html = readFileSync('src/remote/index.html', 'utf8')
-const bundle = readFileSync('dist/remote/app.js', 'utf8')
-
-// ---- 1. 产物语法可解析 ----
-try {
-  execFileSync(process.execPath, ['--check', 'dist/remote/app.js'], { stdio: 'pipe' })
-  check('产物语法可解析', true, true)
-} catch {
-  check('产物语法可解析', false, true)
+const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1])
+const all = new Set(ids)
+assert.equal(ids.length, all.size, 'HTML id 必须唯一')
+const refs = new Set([...source.matchAll(/(?:\$(?:<[^>]+>)?|getElementById)\(\s*'([^']+)'\s*\)/g)].map(m => m[1]))
+for (const m of html.matchAll(/(?:href="#|aria-labelledby="|for=")([^"]+)"/g)) refs.add(m[1])
+for (const m of source.matchAll(/icon\('([^']+)'\)/g)) refs.add('i-' + m[1])
+// 列表按分组动态选择图标。
+for (const name of ['archive', 'model', 'folder']) refs.add('i-' + name)
+assert.deepEqual([...refs].filter(id => !all.has(id)), [], '引用了不存在的元素')
+assert.deepEqual(ids.filter(id => !refs.has(id) && !new RegExp('#' + id + '(?![\\w-])').test(css)), [], '无引用的元素')
+for (const id of ['view-connect', 'btn-scan', 'conn-server', 'conn-token', 'btn-connect', 'link-state',
+  'session-search', 'workspace-list', 'btn-new-session', 'btn-newsess-create', 'messages', 'interactions',
+  'chat-input', 'btn-chat-model', 'btn-chat-send', 'btn-chat-steer', 'btn-chat-stop', 'btn-chat-export']) {
+  assert.ok(all.has(id), '核心交互缺少 ' + id)
 }
-
-// ---- 收集 id ----
-const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]))
-
-const sourceFiles = ['src/remote/app.ts', ...readdirSync('src/remote').filter((f) => f.endsWith('.ts') && f !== 'app.ts').map((f) => join('src/remote', f))]
-const sourceText = sourceFiles.map((f) => readFileSync(f, 'utf8')).join('\n')
-
-/** app.ts 里静态取用的 id:$('x') / $id('x') / document.getElementById('x')。 */
-const referenced = new Set()
-for (const m of sourceText.matchAll(/\$\(\s*'([^']+)'\s*\)/g)) referenced.add(m[1])
-for (const m of sourceText.matchAll(/\$id\(\s*'([^']+)'\s*\)/g)) referenced.add(m[1])
-for (const m of sourceText.matchAll(/getElementById\(\s*'([^']+)'\s*\)/g)) referenced.add(m[1])
-
-// ---- 2. 引用的 id 必须存在 ----
-const missing = [...referenced].filter((id) => !htmlIds.has(id)).sort()
-check(`引用的元素 id 全部存在(引用 ${referenced.size} 个)`, missing, [])
-
-// ---- 3. 静态扫不到的 id(逐个说明原因,避免把"漏改"混进白名单) ----
-// - app:只被 CSS 选中(#app { … }),JS 不用它。
-// - status-strip / view-connect / view-main:由 JS 从映射表拼接取值
-//   (viewSwitch 里的 `map = { connect: 'view-connect', main: 'view-main' }`),
-//   以及 CSS 选中 status-strip,静态 $('x') 扫不到。
-// - toast-host:由 util.ts 的 toast() 按 id 查找,形式是 getElementById('toast-host'),
-//   已被上面的引用集合覆盖,这里只为容错保留。
-const staticScanMisses = ['app', 'status-strip', 'view-connect', 'view-main']
-const unused = [...htmlIds].filter((id) => !referenced.has(id) && !staticScanMisses.includes(id)).sort()
-check(`index.html 无未被引用的 id(${htmlIds.size} 个)`, unused, [])
-
-// ---- 4. 产物保留关键行为 ----
-const markers = [
-  ['工具函数 escapeHtml', '&amp;'],
-  ['思维链过滤', 'reasoning-text'],
-  ['toast 提示', 'toast-hide'],
-  ['SSE 一次性票', 'events/ticket'],
-  ['事件流端点', '/api/events'],
-  ['RPC 端点', '/api/rpc'],
-  ['动作端点', '/api/action'],
-  ['markdown 预览', 'md-code'],
-  // PWA 的壁纸遮罩是 CSS 里固定的 ::after 叠层(body.has-wallpaper::after),
-  // 没有可配置变量;只有布点用 CSS 变量传递。
-  ['壁纸布点变量', '--wallpaper-position'],
-  ['设备标识头', 'x-dsh-device'],
-]
-for (const [label, needle] of markers) {
-  check(`产物保留:${label}`, bundle.includes(needle), true)
+for (const id of ['status-strip', 'view-fs', 'view-fspreview', 'view-health', 'view-queue', 'new-task']) {
+  assert.ok(!all.has(id), '遗留的管理面板 ' + id)
 }
-
-// ---- 4b. 工作区分组键必须统一分隔符 ----
-// 同一个目录在会话 cwd 与工作区 path 里可能分别写成 `C:\x` 与 `C:/x`。
-// groupKey 只对 `/^[A-Za-z]:/` 的输入小写化,如果不在小写化之前统一分隔符,
-// 正斜杠形式就会漏掉小写化 → 同一个工作区在侧栏裂成两个桶。
-// 这里直接抽出产物里的 groupKey 实现来跑边界用例(不依赖浏览器)。
-const groupKeyMatch = /function groupKey\(path\)\s*\{[\s\S]*?\n {2}\}/.exec(bundle)
-check('产物可提取 groupKey', groupKeyMatch !== null, true)
-if (groupKeyMatch !== null) {
-  const groupKey = new Function(`${groupKeyMatch[0]}; return groupKey`)()
-  check('groupKey 反斜杠形式', groupKey('C:\\Users\\x'), 'c:/users/x')
-  check('groupKey 正斜杠形式', groupKey('C:/Users/x'), 'c:/users/x')
-  check('groupKey 两种形式同键', groupKey('C:\\Users\\x') === groupKey('C:/Users/x'), true)
-  check('groupKey 结尾斜杠归一', groupKey('C:/Users/x/'), 'c:/users/x')
-  check('groupKey 大小写归一', groupKey('C:/Users/X') === groupKey('c:/users/x'), true)
-  check('groupKey 空输入', groupKey(''), '')
-  check('groupKey 非盘符路径保留大小写', groupKey('\\\\server\\Share'), '//server/Share')
+for (const needle of ['&amp;', 'reasoning-text', 'toast-host', 'md-code', '--wallpaper-position',
+  'x-dsh-device', '/api/events/ticket', '/api/events?ticket=', '/api/rpc', '/api/action', '/api/respond',
+  'session.prompt', 'session.cancel', 'session.create', 'session.selectModel', 'session.export']) {
+  assert.ok(bundle.includes(needle), '产物缺少 ' + needle)
 }
+console.log(`✓ 手机外壳与打包产物一致，${all.size} 个元素，${files.length} 个模块`)
 
-// ---- 5. 每个模块都被打包进去 ----
-for (const file of sourceFiles) {
-  const text = readFileSync(file, 'utf8')
-  // 取该文件导出的顶层函数名,任取一个出现即说明模块未被打包器丢掉。
-  const exported = [...text.matchAll(/export (?:async )?function ([a-zA-Z0-9_]+)/g)].map((m) => m[1])
-  if (exported.length === 0) continue
-  const hit = exported.some((name) => bundle.includes(name))
-  check(`模块已打包:${file}`, hit, true)
+assert.equal(groupKey('C:\\Users\\x'), 'c:/users/x')
+assert.equal(groupKey('C:/Users/x'), 'c:/users/x')
+assert.equal(groupKey('C:\\Users\\x'), groupKey('C:/Users/x'))
+assert.equal(groupKey('C:/Users/x/'), 'c:/users/x')
+assert.equal(groupKey('C:/Users/X'), groupKey('c:/users/x'))
+assert.equal(groupKey(''), '')
+assert.equal(groupKey('\\\\server\\Share'), '//server/Share')
+const index = {
+  workspaces: [
+    { path: 'C:\\Work', title: '项目', sessionIds: ['bound'] },
+    { path: 'c:/work/website/', title: '官网' },
+  ],
+  items: [
+    { sessionId: 'a', cwd: 'C:\\WORK\\Website\\docs', title: 'API 文档', updatedAt: 10 },
+    { sessionId: 'bot', cwd: 'C:\\WORK', updatedAt: 2 },
+    { sessionId: 'b', cwd: 'C:/work/website', updatedAt: 20, projections: { values: { title: '发布' } } },
+    { sessionId: 'other', cwd: 'c:/workshop', updatedAt: 9 },
+    { sessionId: 'bound', cwd: 'C:\\work\\website', updatedAt: 5 },
+    { sessionId: 'archived', cwd: 'c:/work', updatedAt: 50 },
+    { sessionId: 'sub', origin: 'child' }, { sessionId: 'blank', blank: true },
+  ],
+  archived: new Set(['archived']), bots: new Set(['bot']),
 }
+const groups = query => groupSessions(index, query).map(g => [g.title, ...g.sessions.map(s => s.sessionId)])
+assert.deepEqual(groups(''), [['机器人对话', 'bot'], ['官网', 'b', 'a'], ['其他会话', 'other'], ['项目', 'bound'], ['已归档', 'archived']])
+assert.deepEqual(groups(' 官网 '), [['官网', 'b', 'a']])
+assert.deepEqual(groups('api 文档'), [['官网', 'a']])
+assert.deepEqual(groups('发布'), [['官网', 'b']])
+assert.deepEqual(groups('不存在的项目'), [])
+console.log('✓ 工作区归属、路径、分组排序与搜索')
 
-if (failures > 0) {
-  console.error(`\n${failures} 项失败`)
-  process.exit(1)
+assert.deepEqual(parseAddress(' 192.168.0.1:3083 '), { server: 'http://192.168.0.1:3083', token: '' })
+assert.deepEqual(parseAddress('https://example.org/index.html?token=a%2Bb'), { server: 'https://example.org', token: 'a+b' })
+assert.deepEqual(parseAddress('https://example.org/#token=abc'), { server: 'https://example.org', token: 'abc' })
+for (const raw of ['', 'file:///foo', 'ftp://host', 'http://user:secret@host', 'https://example.org/path']) {
+  assert.throws(() => parseAddress(raw))
 }
-console.log('\n全部通过 ✓')
+console.log('✓ 配对地址解析、令牌解码与协议限制')
+
+const event = { rpcId: 'test', method: 'session/event', payload: { sessionId: 's', event: { type: 'assistant/chunk', data: { text: '半个汉字🌊' } } } }
+const frame = 'data: ' + JSON.stringify(event) + '\r\n\r\n'
+const stream = Buffer.from(': ping\n\ndata: {bad json}\n\ndata: {}\n\n' + frame + frame)
+for (const step of [1, 5, 77, stream.length]) {
+  const decoder = new EventDecoder()
+  const frames = []
+  for (let i = 0; i < stream.length; i += step) frames.push(...decoder.push(stream.subarray(i, i + step)))
+  assert.deepEqual(frames, [event, event])
+}
+console.log('✓ SSE 跨块 UTF-8、连续帧、注释心跳及坏帧容错')

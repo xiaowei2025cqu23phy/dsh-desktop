@@ -157,7 +157,9 @@ interface SessionState {
   /** 已自动重试过 TRANSPORT(每个会话最多重试一次)。 */
   retriedTransport?: boolean
   /** 会话 Token 累计(按模型分组;usage 到达时归入当时的模型)。 */
-  tokenUsage?: Map<string, { provider: string; model: string; input: number; output: number; cache: number; calls: number }>
+  tokenUsage?: Map<string, ModelTokens & { day: number }>
+  /** 已从同一次请求的实时帧累计，最终消息不再重复计费。 */
+  streamedUsage?: boolean
   /** 会话当前模型(request/header 事件;用于把后续 usage 归入正确模型)。 */
   currentModel?: { provider: string; model: string }
   /** 对话会话等待回复推送(发消息后注册,回合结束推给发起者)。 */
@@ -237,7 +239,7 @@ interface ModelTokens {
   calls: number
 }
 
-/** 单价口径(¥/百万 token + 倍率),与费用面板一致。 */
+/** 单价口径(¥/百万 token + 倍率)，与预算设置一致。 */
 interface UsagePrices {
   inputPerM: number
   outputPerM: number
@@ -275,13 +277,7 @@ export interface BudgetStatus {
   message: string
 }
 
-/** 会话停止结果:成功/失败都要能回显给用户,失败不静默。 */
-export interface SessionStopResult {
-  ok: boolean
-  message: string
-}
-
-/** 用量与费用报表(命令端 / PWA / 桌面端状态栏共用同一份结构)。 */
+/** 用量与费用报表(命令端与远程网关共用同一份结构)。 */
 export interface UsageReport {
   todaySessions: number
   totalSessions: number
@@ -418,7 +414,7 @@ export class RemoteCommandProcessor {
     this.botHealth = fn
   }
 
-  /** 当前待处理审批/提问的脱敏摘要,供桌面端与 PWA 统一展示。 */
+  /** 网关提供的待处理审批和提问摘要。 */
   pendingInteractions(): Array<{ kind: 'approval' | 'question'; sessionId: string; approvalId?: string; questionId?: string; options?: string[]; title: string; detail: string; createdAt: number }> {
     const approvals = [...this.pendingApprovals.values()].map((item) => ({
       kind: 'approval' as const,
@@ -440,7 +436,7 @@ export class RemoteCommandProcessor {
     return [...approvals, ...questions].sort((a, b) => a.createdAt - b.createdAt)
   }
 
-  /** 桌面端直接应答待审批项,不依赖 QQ/Telegram 用户归属。 */
+  /** 网关直接应答待审批项，不依赖 QQ/Telegram 用户归属。 */
   async respondApprovalDesktop(sessionId: string, approvalId: string, outcome: 'allowed-once' | 'rejected'): Promise<string> {
     const pending = this.pendingApprovals.get(`${sessionId}:${approvalId}`)
     if (pending === undefined) return '该审批已处理或已过期。'
@@ -454,7 +450,7 @@ export class RemoteCommandProcessor {
     }
   }
 
-  /** 桌面端直接回答单选问题。 */
+  /** 网关回答单选问题。 */
   async respondQuestionDesktop(sessionId: string, questionId: string, optionIndex: number): Promise<string> {
     const pending = this.pendingQuestions.get(sessionId)
     const question = pending?.questions.find((item) => item.id === questionId)
@@ -471,77 +467,16 @@ export class RemoteCommandProcessor {
   }
 
   /**
-   * 桌面端活动中心「停止」:对该会话请求 session.cancel(与「停止 <会话id>」指令同一 RPC)。
-   *
-   * 操作者是本机用户,不做通道归属校验;成功后把活动行标为已停止,让徽标立即反映,
-   * 失败则把原因原样返回给界面(不静默)。
-   */
-  async stopSession(sessionId: string): Promise<SessionStopResult> {
-    if (!/^session-/.test(sessionId)) return { ok: false, message: '会话 id 无效,无法停止。' }
-    try {
-      await this.harness.client().rpc('session.cancel', { sessionId })
-    } catch (error) {
-      return { ok: false, message: `停止失败:${error instanceof Error ? error.message : String(error)}` }
-    }
-    this.markSessionsStopped([sessionId])
-    this.appendAudit({ time: Date.now(), type: 'session.cancel', sessionId, detail: '桌面端活动中心请求停止会话' })
-    return { ok: true, message: `已请求停止 ${sessionId}` }
-  }
-
-  /** 桌面端活动中心「全部停止」:停止所有活动行仍处于运行中的会话(逐个走同一 RPC)。 */
-  async stopAllSessions(): Promise<SessionStopResult> {
-    const active = this.activityStore()?.activities() ?? []
-    const sessionIds = [...new Set(active
-      .filter((item) => item.sessionId !== null && (item.status === 'running' || item.status === 'waiting' || item.status === 'queued'))
-      .map((item) => item.sessionId as string))]
-    if (sessionIds.length === 0) return { ok: true, message: '当前没有运行中的会话。' }
-    const failures: string[] = []
-    const stoppedIds: string[] = []
-    for (const sessionId of sessionIds) {
-      try {
-        await this.harness.client().rpc('session.cancel', { sessionId })
-        stoppedIds.push(sessionId)
-      } catch (error) {
-        failures.push(`${sessionId}:${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
-    this.markSessionsStopped(stoppedIds)
-    this.appendAudit({ time: Date.now(), type: 'session.cancel', detail: `桌面端活动中心停止全部会话:成功 ${stoppedIds.length} 个${failures.length === 0 ? '' : `,失败 ${failures.length} 个`}` })
-    if (failures.length === 0) return { ok: true, message: `已请求停止 ${stoppedIds.length} 个会话` }
-    return {
-      ok: stoppedIds.length > 0,
-      message: `已请求停止 ${stoppedIds.length} 个会话,${failures.length} 个失败:${failures.slice(0, 3).join(';')}`,
-    }
-  }
-
-  /**
    * 支持活动表的配置仓库。
    *
    * 活动表在真实宿主(SQLite)里总是可用;极简测试替身没有 activities/upsertActivity,
-   * 这里返回 null 让调用方跳过,而不是让停止/恢复流程整体抛错。
+   * 这里返回 null 让调用方跳过,而不是让队列恢复流程整体抛错。
    */
   private activityStore(): ConfigStore | null {
     const store = this.config
     if (store === undefined) return null
     if (typeof store.activities !== 'function' || typeof store.upsertActivity !== 'function') return null
     return store
-  }
-
-  /**
-   * 把指定会话的活动行标为已停止:只改状态,标题/工作区/最近事件仍归原写入者
-   * (recordTask 或事件中枢)——两边不互相覆盖。
-   *
-   * 这是给界面的即时反馈;会话若仍在跑,随后的会话事件会把状态改回运行中。
-   */
-  private markSessionsStopped(sessionIds: string[]): void {
-    const store = this.activityStore()
-    if (store === null || sessionIds.length === 0) return
-    const now = Date.now()
-    for (const sessionId of sessionIds) {
-      const row = store.activities().find((item) => item.sessionId === sessionId)
-      if (row === undefined) continue
-      store.upsertActivity({ ...row, status: 'cancelled', updatedAt: now })
-    }
   }
 
   /** 持久化默认纯对话线程(chatSessions 只存默认对话,工作区模式是临时态不入库)。 */
@@ -684,7 +619,7 @@ export class RemoteCommandProcessor {
       const next = entries.find((item) => item.status === 'queued')
       if (next === undefined) return
       // 预算闸门:排队任务同样要拦。保留排队行(预算按本地日期重置后会自动继续),
-      // 但把原因写进队列项,桌面端/手机端能直接看到为什么没跑。
+      // 并把原因写进队列项供网关查询。
       const denied = await this.budgetDenyReason()
       if (denied !== null) {
         target.upsertTaskQueueEntry({ ...next, error: denied, updatedAt: Date.now() })
@@ -895,7 +830,7 @@ export class RemoteCommandProcessor {
       return '该审批已处理或已过期。'
     }
     if (pending.risk === 'high') {
-      return '该操作属高风险(写入/删除/执行等),需在电脑桌面端确认;聊天侧的「允许」/「拒绝」对此类请求无效。请在桌面端弹出的审批里操作。'
+      return '该操作属高风险(写入/删除/执行等),需在电脑桌面端确认;聊天侧的「允许」/「拒绝」对此类请求无效。请在电脑端打开对应的 Harness 会话处理审批。'
     }
     try {
       const client = this.harness.client()
@@ -1053,6 +988,7 @@ export class RemoteCommandProcessor {
       '📌 会话与任务管理',
       '会话 — 最近会话列表(标题+状态+时间+摘要)',
       '  例:会话',
+      '重试 <会话id> — 重跑失败或已取消的任务',
       '进展 <会话id> — 任务实时进展(状态/工具/最新输出)',
       '  例:进展 session-xxxxxxxx',
       '打开 <会话id> — 查看会话内容',
@@ -1283,7 +1219,7 @@ export class RemoteCommandProcessor {
         const summary = previews[i] === '' ? '(暂无消息)' : previews[i]
         lines.push(`${i + 1}. ${s.running ? '▶' : '⏸'} ${title} ${ago}`)
         lines.push(`   💬 ${summary}`)
-        lines.push(`   ${s.sessionId.slice(0, 24)}…`)
+        lines.push(`   ${s.sessionId}`)
       })
       lines.push('回复「打开 <会话id>」查看完整内容')
       const archivedCount = (list.items ?? [])
@@ -1643,7 +1579,7 @@ export class RemoteCommandProcessor {
   /**
    * 汇总某个时间窗(自 `since` 起)内的 Token。
    *
-   * 口径与费用面板一致:进程内实时累计优先(重启前的会话回读历史补齐,最多 12 个,
+   * 进程内实时累计优先(重启前的会话回读历史补齐,最多 12 个,
    * 避免拖慢报表;读不到的历史由实时数据兜底)。
    */
   private async tokensSince(
@@ -1667,7 +1603,11 @@ export class RemoteCommandProcessor {
     // 实时 usage 在到达时已按当时模型拆分；不再把整个会话归到最后一次模型。
     for (const [sessionId, state] of this.sessions) {
       if (state.tokenUsage === undefined || !ids.has(sessionId)) continue
-      for (const [key, rec] of state.tokenUsage) add(key, rec)
+      for (const rec of state.tokenUsage.values()) {
+        if (rec.day < since) continue
+        const { day: _day, ...tokens } = rec
+        add(`${rec.provider}/${rec.model}`, tokens)
+      }
     }
     // 重启前的会话只读取最近 20 个历史消息；无法快速恢复的历史不会阻塞报表。
     const historical = windowSessions.filter((s) => this.sessions.get(s.sessionId)?.tokenUsage === undefined).slice(0, 12)
@@ -1678,7 +1618,7 @@ export class RemoteCommandProcessor {
     return { input, output, cache, byModel }
   }
 
-  /** Token → 费用(¥):单价 × 倍率,与面板口径一致。 */
+  /** Token → 费用(¥):单价 × 倍率,按当前预算设置估算。 */
   private costOf(
     tokens: { input: number; output: number; cache: number },
     prices: UsagePrices,
@@ -1694,22 +1634,22 @@ export class RemoteCommandProcessor {
     return cost
   }
 
-  /** 用量与费用估算(结构化;命令端与 PWA 共用)。owner 提供时按发起者过滤(机器人命令),桌面端/PWA 传 undefined 看全量。 */
+  /** 网关和预算使用全局报表。机器人的个人用量不能读取或覆盖全局缓存。 */
   async usageReport(owner?: Pick<SessionOwner, 'channel' | 'userId'>): Promise<UsageReport> {
-    // session.list 随会话数线性变慢(实测 233 个会话时单次要 20–110 秒)。它本来被
-    // 每 10 秒轮询一次的状态栏用量调用,于是同一时刻堆叠多个重查询,互相把 harness
-    // 拖慢 —— 表现为列表要一分钟才出来、网关转发超时。
-    // 两道闸:①同一时刻只允许一个在飞,后来者复用它的结果;②结果缓存 30 秒。
+    if (owner !== undefined) return this.buildUsageReport(owner)
+    // 会话目录可能很大，合并并发全量查询。回合结束或预算设置改变时缓存失效。
     const now0 = Date.now()
-    if (this.usageReportCache !== null && now0 - this.usageReportCache.at < 30000) {
+    if (this.usageReportCache !== null && now0 - this.usageReportCache.at < 30000 &&
+        localDayKey(new Date(now0)) === localDayKey(new Date(this.usageReportCache.at))) {
       return this.usageReportCache.value
     }
     if (this.usageReportInFlight !== null) return this.usageReportInFlight
-    const flight = this.buildUsageReport(owner)
+    const revision = this.usageRevision
+    const flight = this.buildUsageReport()
     this.usageReportInFlight = flight
     try {
       const value = await flight
-      this.usageReportCache = { at: Date.now(), value }
+      if (revision === this.usageRevision) this.usageReportCache = { at: Date.now(), value }
       return value
     } finally {
       this.usageReportInFlight = null
@@ -1721,14 +1661,10 @@ export class RemoteCommandProcessor {
   /** 正在构建中的用量报表;并发调用复用同一个 Promise,不重复发请求。 */
   private usageReportInFlight: Promise<UsageReport> | null = null
 
-  /**
-   * 丢弃用量缓存的下一帧。
-   *
-   * 缓存是为了挡住状态栏的 10 秒轮询,但**新事件到达后必须失效**,否则用户刚跑完
-   * 一轮,token 统计要等最多 30 秒才更新。测试里也用它取得确定性(同一毫秒内多次
-   * 调用要能看到不同的注入数据)。
-   */
+  private usageRevision = 0
+
   invalidateUsageReport(): void {
+    this.usageRevision++
     this.usageReportCache = null
   }
 
@@ -1785,7 +1721,7 @@ export class RemoteCommandProcessor {
 
   /**
    * 预算判定:今日金额对照 dailyBudget、本月金额对照 monthlyBudget(均为本地日期周期),
-   * 达到 80% 提醒一次、超限按 onExceed 再提醒一次,并把结论交给调用方(用量面板 / 任务闸门)。
+   * 达到 80% 提醒一次、超限按 onExceed 再提醒一次,并把结论交给调用方(远程网关 / 任务闸门)。
    *
    * @param dayCost 今日累计费用(元,估算;由 usageReport 的全量口径算出)。
    * @param monthCost 本月累计费用(元);未设月度预算时传 null。
@@ -1802,7 +1738,7 @@ export class RemoteCommandProcessor {
       : null
     const exceeded = daily?.exceeded === true || monthly?.exceeded === true
     const blocked = exceeded && usage?.onExceed === 'block'
-    // 阈值提醒:同一周期同一级别只发一次(状态栏每 10 秒就会重算一次报告,不去重会刷屏)。
+    // 同一周期同一级别只提醒一次。
     const notices: Array<{ key: string; text: string }> = []
     for (const [label, scope] of [['今日', daily], ['本月', monthly]] as Array<[string, BudgetScopeStatus | null]>) {
       if (scope === null) continue
@@ -1846,7 +1782,7 @@ export class RemoteCommandProcessor {
   /**
    * 任务启动闸门:设置了预算时先评估一次(顺带发出阈值提醒),超限且 onExceed = block 则拒绝启动。
    *
-   * 评估复用 usageReport,保证与面板 / 机器人口径完全一致;统计不可用时**放行**——
+   * 评估复用 usageReport,按全局用量判定;统计不可用时**放行**——
    * 宁可少拦一次,也不能因为统计故障让机器人彻底不能干活。返回拒绝原因(null = 放行)。
    */
   private async budgetDenyReason(): Promise<string | null> {
@@ -1918,7 +1854,7 @@ export class RemoteCommandProcessor {
 
   // ---- 定时任务 ----
 
-  /** 定时任务列表(供命令与 PWA 查看)。 */
+  /** 定时任务列表(供命令与远程网关查看)。 */
   listScheduled(): Array<{ id: string; channel: string; description: string; when: string; nextAt: number }> {
     return (this.config?.get().scheduledTasks ?? []).map((t) => {
       const when = t.delay.kind === 'once' ? `一次性 ${Math.round(t.delay.delayMs / 60000)} 分钟后` : `每天 ${String(t.delay.hours).padStart(2, '0')}:${String(t.delay.minutes).padStart(2, '0')}`
@@ -1926,7 +1862,7 @@ export class RemoteCommandProcessor {
     })
   }
 
-  /** 添加定时任务(命令与 PWA 共用)。 */
+  /** 添加定时任务(命令与远程网关 共用)。 */
   addScheduled(
     channel: string,
     userId: string,
@@ -1952,8 +1888,8 @@ export class RemoteCommandProcessor {
   }
 
   /**
-   * 取消定时任务(命令与 PWA 共用);返回是否成功。
-   * owner 提供时(机器人命令)只能删除调用者自己的任务,编号按调用者视角呈现;PWA 不传 owner 用全量。
+   * 取消定时任务(命令与远程网关 共用);返回是否成功。
+   * owner 提供时(机器人命令)只能删除调用者自己的任务,编号按调用者视角呈现;网关不传 owner 用全量。
    */
   removeScheduled(index: number, owner?: Pick<SessionOwner, 'channel' | 'userId'>): boolean {
     const all = this.config?.get().scheduledTasks ?? []
@@ -2059,7 +1995,7 @@ export class RemoteCommandProcessor {
     for (const entry of target.taskQueue()) {
       if (entry.status === 'running') {
         target.upsertTaskQueueEntry({ ...entry, status: 'failed', nextAttemptAt: null, error: '应用退出导致任务中断', updatedAt: now })
-        // 对应活动行一并收摊:任务已随上次退出中断,再留在「运行中」会让徽标永远不归零
+        // 对应活动行一并收摊:任务已随上次退出中断,不能继续标为「运行中」
         // (事件中枢只负责它自己派生的行,recordTask 写的显式行由这里收尾)。
         if (activities !== null && entry.sessionId !== null) {
           const row = activities.activities().find((item) => item.sessionId === entry.sessionId && item.status === 'running')
@@ -2069,7 +2005,7 @@ export class RemoteCommandProcessor {
     }
   }
 
-  /** 队列列表(桌面端与 PWA 展示)。 */
+  /** 队列列表(供网关查询)。 */
   queueList(): Array<{ id: string; description: string; sessionId: string | null; status: string; attempts: number; maxAttempts: number; nextAttemptAt: number | null; error?: string; workspace: string | null; source: string; channel: string; userId: string; createdAt: number; updatedAt: number }> {
     const target = this.config as ConfigStore & { taskQueue?: ConfigStore['taskQueue'] }
     return typeof target?.taskQueue === 'function' ? target.taskQueue() : []
@@ -2455,7 +2391,7 @@ export class RemoteCommandProcessor {
     }
     if (this.config === undefined) return '任务记录不可用'
     const task = (this.config.get().taskHistory ?? []).find((item) => item.id === taskId || item.sessionId === taskId)
-    if (task === undefined) return `未找到任务「${taskId}」,可从桌面端任务记录查看 ID`
+    if (task === undefined) return `未找到任务「${taskId}」。发送「会话」查看会话 ID，再发送「重试 <会话id>」。`
     if (task.sessionId !== null) {
       const denied = this.assertOwnership(owner, task.sessionId)
       if (denied !== null) return denied
@@ -2523,7 +2459,7 @@ export class RemoteCommandProcessor {
       // 串行执行:已有任务运行中时,新任务入队等待。
       if (this.queueList().some((item) => item.status === 'running')) {
         this.enqueueQueuedTask(key, taskText, pushTarget, cwd ?? workspaceId)
-        return '已有任务在运行,新任务已排队,将串行执行。\n可在桌面端「工作台 → 任务队列」查看或取消。'
+        return '已有任务在运行，新任务已排队。当前任务结束后会自动开始。'
       }
       // 无工作区的任务合并到"默认任务会话"(每用户一条,复用;「任务 新:」另起)。
       // 会话保持独立可避免历史列表被一次性任务刷屏,也让任务有持续上下文。
@@ -2967,39 +2903,57 @@ export class RemoteCommandProcessor {
     }
   }
 
+  /** 同一个长会话按本地日期拆分，避免昨天的用量挤占今天的预算。 */
+  private tokenBucket(state: SessionState, time: unknown): ModelTokens {
+    const when = new Date(typeof time === 'number' ? time : Date.now())
+    const day = when.setHours(0, 0, 0, 0)
+    const model = state.currentModel ?? { provider: '未知', model: '未知' }
+    const key = `${day}:${model.provider}/${model.model}`
+    const buckets = state.tokenUsage ??= new Map()
+    let bucket = buckets.get(key)
+    if (!bucket) {
+      bucket = { ...model, day, input: 0, output: 0, cache: 0, calls: 0 }
+      buckets.set(key, bucket)
+      evictOldest(buckets, 128)
+    }
+    return bucket
+  }
+
   /** 会话事件:任务汇报 + 对话回复(流式/整段)+ Token 累计 + 模型记录。 */
   private handleSessionEvent(payload: Record<string, unknown>): void {
     const sessionId = String(payload.sessionId ?? '')
     const owner = this.sessions.get(sessionId)?.owner
     if (!isRecord(payload.event)) return
-    // 模型记录(request/header 事件携带本次请求的 provider/model,用于按模型统计)。
-    if (payload.event.type === 'request/header' && isRecord(payload.event.data) && isRecord(payload.event.data.header)) {
-      const config = payload.event.data.header.config
-      if (isRecord(config) && typeof config.provider === 'string' && typeof config.model === 'string') {
-        const model = { provider: config.provider, model: config.model }
-        this.session(sessionId).currentModel = model
-        const models = this.sessions.get(sessionId)?.tokenUsage ?? new Map()
-        const key = `${model.provider}/${model.model}`
-        const usage = models.get(key) ?? { ...model, input: 0, output: 0, cache: 0, calls: 0 }
-        usage.calls += 1
-        models.set(key, usage)
-        this.session(sessionId).tokenUsage = models
-      }
+    const { type, data, time } = payload.event
+    const header = isRecord(data) && isRecord(data.header) ? data.header.config : undefined
+    const chunk = isRecord(data) && isRecord(data.chunk) ? data.chunk : undefined
+    if (type === 'request/header' && isRecord(header) &&
+        typeof header.provider === 'string' && typeof header.model === 'string') {
+      const state = this.session(sessionId)
+      state.currentModel = { provider: header.provider, model: header.model }
+      state.streamedUsage = false
+      this.tokenBucket(state, time).calls++
     }
-    // Token 累计:usage 到达时归入当前 request/header 的模型桶。
-    if (payload.event.type === 'assistant/chunk' && isRecord(payload.event.data) && isRecord(payload.event.data.chunk)) {
-      const chunk = payload.event.data.chunk
-      if (chunk.type === 'usage' && isRecord(chunk.usage)) {
-        const u = chunk.usage
-        const model = this.sessions.get(sessionId)?.currentModel ?? { provider: '未知', model: '未知' }
-        const models = this.sessions.get(sessionId)?.tokenUsage ?? new Map()
-        const key = `${model.provider}/${model.model}`
-        const usage = models.get(key) ?? { ...model, input: 0, output: 0, cache: 0, calls: 0 }
-        usage.input += typeof u.inputTokens === 'number' ? u.inputTokens : 0
-        usage.output += typeof u.outputTokens === 'number' ? u.outputTokens : 0
-        usage.cache += typeof u.cacheReadTokens === 'number' ? u.cacheReadTokens : 0
-        models.set(key, usage)
-        this.session(sessionId).tokenUsage = models
+    // rc.4 的完整消息包含 usage。兼容实时 usage 帧，两个来源同时出现只记一次。
+    const usage = type === 'assistant/message' && isRecord(data) ? data.usage
+      : type === 'assistant/chunk' && chunk?.type === 'usage' ? chunk.usage : undefined
+    if (isRecord(usage)) {
+      const state = this.session(sessionId)
+      if (type !== 'assistant/message' || !state.streamedUsage) {
+        const bucket = this.tokenBucket(state, time)
+        bucket.input += typeof usage.inputTokens === 'number' ? usage.inputTokens : 0
+        bucket.output += typeof usage.outputTokens === 'number' ? usage.outputTokens : 0
+        bucket.cache += typeof usage.cacheReadTokens === 'number' ? usage.cacheReadTokens : 0
+        this.invalidateUsageReport()
+      }
+      state.streamedUsage = type === 'assistant/chunk'
+    }
+    if (type === 'turn/end') {
+      this.invalidateUsageReport()
+      const budget = this.config?.get().usage
+      // 不依赖窗口是否可见，未设置预算时不发起目录或历史查询。
+      if (budget && (budget.dailyBudget > 0 || budget.monthlyBudget > 0)) {
+        void this.usageReport().catch(error => console.warn('[budget] 回合结束后无法估算用量', error instanceof Error ? error.message : String(error)))
       }
     }
     if (owner === undefined) return
@@ -3019,7 +2973,7 @@ export class RemoteCommandProcessor {
     const failed = failure !== null
     const message = failure?.message ?? ''
     const isTransport = failure?.isTransport ?? false
-    // 会话被取消(harness 以 reason.kind='aborted' 收尾,如活动中心点了「停止」):既不是失败
+    // 会话被取消(harness 以 reason.kind='aborted' 收尾,如用户点了「停止」):既不是失败
     // 也不是完成——记成「已完成」会让用户以为自己没停掉,记成「失败」又平白报错。
     const reason = isRecord(payload.event.data) && isRecord(payload.event.data.reason) ? payload.event.data.reason : {}
     const aborted = !failed && reason.kind === 'aborted'

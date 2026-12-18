@@ -15,7 +15,6 @@ const api = {
     getConfig: () => ipcRenderer.invoke('harness:getConfig'),
     setConfig: (patch: object) => ipcRenderer.invoke('harness:setConfig', patch),
     restart: () => ipcRenderer.invoke('harness:restart'),
-    stop: () => ipcRenderer.invoke('harness:stop'),
     getLogs: () => ipcRenderer.invoke('harness:getLogs'),
     openWebUi: () => ipcRenderer.invoke('harness:openWebUi'),
   },
@@ -41,7 +40,6 @@ const api = {
     state: () => ipcRenderer.invoke('remote:state'),
     httpsCertInfo: () => ipcRenderer.invoke('remote:httpsCertInfo'),
     pairUrl: () => ipcRenderer.invoke('remote:pairUrl'),
-    qrDataUrl: () => ipcRenderer.invoke('remote:qrDataUrl'),
     qrDataUrls: () => ipcRenderer.invoke('remote:qrDataUrls'),
     // 已连接设备:桌面端只用来暂停/拉黑(令牌有效即访问权)。
     approvedDevices: () => ipcRenderer.invoke('remote:approvedDevices'),
@@ -55,12 +53,10 @@ const api = {
   },
   dialog: {
     pickDirectories: () => ipcRenderer.invoke('dialog:pickDirectories'),
-    pickFile: () => ipcRenderer.invoke('dialog:pickFile'),
   },
   qq: {
     getConfig: () => ipcRenderer.invoke('qq:getConfig'),
     setConfig: (patch: object) => ipcRenderer.invoke('qq:setConfig', patch),
-    status: () => ipcRenderer.invoke('qq:status'),
     diag: () => ipcRenderer.invoke('qq:diag'),
     onboardStart: () => ipcRenderer.invoke('qq:onboardStart'),
     onboardStatus: () => ipcRenderer.invoke('qq:onboardStatus'),
@@ -69,7 +65,6 @@ const api = {
   telegram: {
     getConfig: () => ipcRenderer.invoke('telegram:getConfig'),
     setConfig: (patch: object) => ipcRenderer.invoke('telegram:setConfig', patch),
-    status: () => ipcRenderer.invoke('telegram:status'),
     diag: () => ipcRenderer.invoke('telegram:diag'),
     bindStart: () => ipcRenderer.invoke('telegram:bindStart'),
     bindCancel: () => ipcRenderer.invoke('telegram:bindCancel'),
@@ -87,50 +82,6 @@ const api = {
     getConfig: () => ipcRenderer.invoke('usage:getConfig'),
     setConfig: (patch: { multiplier?: number; dailyBudget?: number; monthlyBudget?: number; onExceed?: 'notify' | 'block' }) =>
       ipcRenderer.invoke('usage:setConfig', patch),
-    report: () => ipcRenderer.invoke('usage:report'),
-  },
-  interactions: {
-    list: () => ipcRenderer.invoke('interactions:list'),
-    respondApproval: (sessionId: string, approvalId: string, outcome: 'allowed-once' | 'rejected') => ipcRenderer.invoke('interactions:respondApproval', sessionId, approvalId, outcome),
-    respondQuestion: (sessionId: string, questionId: string, optionIndex: number) => ipcRenderer.invoke('interactions:respondQuestion', sessionId, questionId, optionIndex),
-  },
-  tasks: {
-    history: () => ipcRenderer.invoke('tasks:history'),
-    clearHistory: () => ipcRenderer.invoke('tasks:clearHistory'),
-  },
-  queue: {
-    list: () => ipcRenderer.invoke('queue:list'),
-    cancel: (id: string) => ipcRenderer.invoke('queue:cancel', id),
-    retry: (id: string) => ipcRenderer.invoke('queue:retry', id),
-    // 清理:只允许删除终态条目,排队/运行中的要先取消。
-    delete: (id: string) => ipcRenderer.invoke('queue:delete', id),
-    clearFinished: () => ipcRenderer.invoke('queue:clearFinished'),
-  },
-  activity: {
-    list: () => ipcRenderer.invoke('activity:list'),
-    // 停止会话(session.cancel):返回 { ok, message },成功失败都反馈给用户。
-    stop: (sessionId: string) => ipcRenderer.invoke('activity:stop', sessionId),
-    stopAll: () => ipcRenderer.invoke('activity:stopAll'),
-    // 清理:只删已结束的记录,运行中/等待中的保留(否则用户没有入口看到并停止它)。
-    delete: (id: string) => ipcRenderer.invoke('activity:delete', id),
-    clearFinished: () => ipcRenderer.invoke('activity:clearFinished'),
-  },
-  workspace: {
-    health: () => ipcRenderer.invoke('workspace:health'),
-    changes: (path: string, diff = false) => ipcRenderer.invoke('workspace:changes', path, diff),
-    openFolder: (path: string) => ipcRenderer.invoke('workspace:openFolder', path),
-  },
-  audit: {
-    list: () => ipcRenderer.invoke('audit:list'),
-    clear: () => ipcRenderer.invoke('audit:clear'),
-    export: () => ipcRenderer.invoke('audit:export'),
-  },
-  memory: {
-    list: () => ipcRenderer.invoke('memory:list'),
-    get: (path: string) => ipcRenderer.invoke('memory:get', path),
-    set: (path: string, memory: { enabled: boolean; summary: string; conventions: string; commands: string; notes: string }) => ipcRenderer.invoke('memory:set', path, memory),
-    clear: (path: string) => ipcRenderer.invoke('memory:clear', path),
-    suggest: (path: string) => ipcRenderer.invoke('memory:suggest', path),
   },
   diagnostics: {
     collect: () => ipcRenderer.invoke('diagnostics:collect'),
@@ -159,10 +110,6 @@ const api = {
     // 应用自己的数据目录与日志导出:不依赖 harness,harness 挂掉时仍可用。
     openDataFolder: () => ipcRenderer.invoke('app:openDataFolder'),
     exportLogs: () => ipcRenderer.invoke('app:exportLogs'),
-  },
-  onboarding: {
-    get: () => ipcRenderer.invoke('onboarding:get'),
-    complete: () => ipcRenderer.invoke('onboarding:complete'),
   },
   updater: {
     getInfo: () => ipcRenderer.invoke('updater:getInfo'),

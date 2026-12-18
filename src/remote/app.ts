@@ -1,2028 +1,367 @@
-/**
- * DSH Remote PWA:DeepSeek Harness 手机遥控。
- * 布局参考 DeepSeek App:左侧抽屉(工作区 ⇄ 会话)+ 聊天主界面。
- *
- * 本文件由 esbuild 打包为单个 IIFE(见 scripts/build-remote.mjs),因此各模块共享
- * 同一个闭包 —— 与拆分前"一个 IIFE 装下全部"的运行语义一致。
- */
+/** 手机会话入口。每次成功认证创建一套会话与事件状态，断开后整体释放。 */
+import { type Frame, type Gateway, type SessionEvent } from './api'
+import { Conversation } from './chat'
+import { watchEvents, type LinkState } from './events'
+import { SessionList } from './list'
+import { initPairing } from './pairing'
+import { Requests } from './requests'
+import { sessionTitle, type Catalog, type Session } from './sessions'
+import { $, closeSheet, element, errorMessage, icon, isRecord, showSheet, toast } from './util'
+import { initAppearance } from './wallpaper'
 
-import { $, S, renderMarkdown } from './util'
-import { apiAction, apiRpc, apiRespond, state } from './api'
-import { CACHE_MAX_MSGS, clearAllCache, flushCacheNow, loadCachedMessages, persistCache } from './cache'
-import { closeSheet, loadHealth, loadPresetRoots, loadScheduled, loadUsage, openSheet } from './panels'
-import { closeFsBrowser, openFsBrowser } from './fsbrowser'
-import { applyWallpaper, loadDiagnostics, loadInteractions, loadPwaQueue, loadTaskHistory, loadWorkbench } from './wallpaper'
+const main = $('view-main')
+const pairing = $('view-connect')
+const input = $<HTMLTextAreaElement>('chat-input')
+const send = $<HTMLButtonElement>('btn-chat-send')
+const steer = $<HTMLButtonElement>('btn-chat-steer')
+const stop = $<HTMLButtonElement>('btn-chat-stop')
+const model = $<HTMLButtonElement>('btn-chat-model')
+const sheet = $<HTMLDialogElement>('sheet')
+const appearance = initAppearance()
+const linkLabels = { connecting: '连接中…', online: '已连接', retrying: '重连中…', denied: '请重新配对' }
 
-  // ---- 消息渲染 ----
-  function hideEmpty(hide) { $('chat-empty').classList.toggle('hidden', hide) }
+function resizeInput(): void {
+  input.style.height = 'auto'
+  input.style.height = input.scrollHeight + 'px'
+}
 
-  function clearChat() {
-    state.msgLog = []
-    state.lastSeq = -1
-    $('chat-stream').querySelectorAll('.msg').forEach(function (el) { el.remove() })
-    $('chat-stream').querySelectorAll('.interaction-card').forEach(function (el) { el.remove() })
-    state.approvalCards = {}
-    state.questionCards = {}
-    $('btn-chat-export').classList.add('hidden')
-    $('btn-chat-model').classList.add('hidden')
-    hideEmpty(false)
+function init(api: Gateway, catalog: Catalog): void {
+  let chat: Conversation | undefined
+  let link: LinkState = 'connecting'
+  let synced = false
+  const drafts = new Map<string, string>()
+  const requests = new Requests(api, () => {
+    list.render()
+    updateChat()
+    chat?.scroll()
+  })
+  const list = new SessionList(api, open, id => requests.waiting(id))
+  main.hidden = false
+  pairing.hidden = true
+  $('set-server').textContent = api.server
+  const listOnly = (): void => {
+    main.classList.remove('in-chat')
+    list.render()
   }
 
-  /** 把图片(附件 id 或内嵌 dataURL)渲染进消息元素。 */
-  function renderImagesInto(el, images, stream) {
-    for (var i = 0; i < images.length; i++) {
-      (function (img) {
-        var box = document.createElement('div')
-        box.className = 'msg-image'
-        var im = document.createElement('img')
-        im.alt = img.name || '图片'
-        im.loading = 'lazy'
-        im.decoding = 'async'
-        if (img.dataUrl) {
-          im.src = img.dataUrl
-          box.appendChild(im)
-          el.appendChild(box)
-          scrollToBottom()
-          return
-        }
-        if (!img.attachmentId) return
-        apiRpc('session.attachment', { sessionId: state.sessionId, attachment: img.attachment }).then(function (res) {
-          if (res && typeof res.data === 'string' && res.data !== '') {
-            im.src = 'data:' + (img.mediaType || 'image/png') + ';base64,' + res.data
-            box.appendChild(im)
-          } else {
-            box.textContent = '图片:' + (img.name || img.attachmentId) + '(空内容)'
+  function updateSend(): void {
+    send.disabled = steer.disabled = !chat || link !== 'online' || chat.loading || chat.sending || !input.value.trim()
+  }
+
+  function updateChat(): void {
+    const online = link === 'online'
+    $('link-state').textContent = linkLabels[link]
+    main.dataset.link = link
+    const status = $('chat-status')
+    status.textContent = linkLabels[link]
+    $('btn-more').hidden = $('composer-area').hidden = !chat
+    const empty = $('chat-empty')
+    empty.hidden = !!($('messages').childElementCount || $('interactions').childElementCount)
+    $('btn-empty-new').hidden = !!chat
+    if (!chat) {
+      $('chat-title').textContent = 'DSH Remote'
+      empty.querySelector('h2')!.textContent = '从一句话开始'
+      empty.querySelector('p')!.textContent = '选择一个会话，或在工作区里新建对话。'
+      return
+    }
+    const id = chat.session.sessionId
+    const waiting = requests.waiting(id)
+    const running = chat.running || waiting
+    $('chat-title').textContent = sessionTitle(chat.session)
+    const activity = chat.loading ? '同步中…' : waiting ? '等你回应' : chat.stopping ? '停止中…' : running ? '生成中…' : ''
+    if (online && activity) status.textContent = activity
+    empty.querySelector('h2')!.textContent = chat.loading ? '正在同步会话…' : '想聊点什么？'
+    empty.querySelector('p')!.textContent = chat.loading ? '' : '输入第一条消息，开始这次对话。'
+    const selection = chat.model ?? catalog.default
+    const group = catalog.groups.find(group => group.id === selection?.provider)
+    const name = group?.models.find(item => item.id === selection?.model)?.name
+    const label = name || selection?.model || '选择模型'
+    const prefix = group?.name && label.startsWith(group.name + ' ') ? group.name + ' ' : ''
+    const caption = model.querySelector('span')!
+    if (caption.textContent !== label) {
+      caption.replaceChildren(element('span', 'provider-prefix', prefix), label.slice(prefix.length))
+    }
+    model.title = label
+    model.setAttribute('aria-label', '切换模型，当前为' + label)
+    $('composer').classList.toggle('running', running)
+    model.disabled = !online || chat.loading
+    updateSend()
+    stop.disabled = !online || chat.stopping
+    steer.hidden = stop.hidden = !running
+    const hint = running ? '排队发送' : '发送'
+    send.setAttribute('aria-label', hint)
+    send.title = hint
+    input.placeholder = running ? '继续发送，或插入新指令…' : '发送消息…'
+  }
+
+  function open(session: Session): void {
+    if (chat) {
+      if (input.value) drafts.set(chat.session.sessionId, input.value)
+      else drafts.delete(chat.session.sessionId)
+      chat.dispose()
+    }
+    if (!main.classList.contains('in-chat') && window.matchMedia('(max-width: 849px)').matches) {
+      history.pushState({ chat: true }, '')
+    }
+    main.classList.add('in-chat')
+    input.value = drafts.get(session.sessionId) ?? ''
+    requests.show(session.sessionId)
+    list.select(session.sessionId)
+    chat = new Conversation(api, session, updateChat)
+    void chat.load()
+    resizeInput()
+  }
+
+  function receive(frame: Frame): void {
+    const id = frame.payload.sessionId
+    if (frame.method !== 'session/event') {
+      requests.receive(frame)
+      return
+    }
+    const raw = frame.payload.event
+    if (!isRecord(raw) || typeof raw.type !== 'string') return
+    const event = raw as unknown as SessionEvent
+    if (chat?.session.sessionId === id) chat.receive(event)
+    if (!['turn/start', 'turn/end', 'session/title', 'user/message'].includes(event.type)) return
+    const session = list.get(id)
+    if (!session) { void list.load(); return }
+    if (event.type === 'turn/start' || event.type === 'turn/end') session.running = event.type === 'turn/start'
+    if (event.type === 'session/title' && typeof event.data?.title === 'string') {
+      session.title = event.data.title
+      if (session.projections?.values) session.projections.values.title = session.title
+    }
+    session.blank = false
+    session.updatedAt = Date.now()
+    list.render()
+    updateChat()
+  }
+
+  const events = watchEvents(api, next => {
+    link = next
+    if (next === 'online') {
+      // 重连时由网关补发仍有效的请求，历史仅续接已提交的消息。
+      requests.clear()
+      void chat?.load()
+      if (synced) void list.load()
+      synced = true
+    } else if (next === 'denied') {
+      toast('请在电脑端检查手机访问权限，并重新扫码', true)
+    }
+    $('interactions').inert = next !== 'online'
+    updateChat()
+  }, receive)
+  void list.load()
+  void api.info().then(info => {
+    if (!api.closed) {
+      list.setBots(info.chatSessionIds ?? [])
+      appearance(api, info.wallpaperPosition)
+    }
+  }).catch(() => { if (!api.closed) appearance(api) })
+
+  async function prompt(mode: 'queue' | 'steer'): Promise<void> {
+    const current = chat
+    const draft = input.value
+    if (!current || !draft.trim() || send.disabled) return
+    const id = current.session.sessionId
+    current.sending = true
+    const wasRunning = current.running
+    current.running = true
+    updateChat()
+    try {
+      const result = await api.rpc('session.prompt', {
+        sessionId: id, mode, content: [{ type: 'text', text: draft.trim() }],
+      })
+      if (result?.accepted === false) throw new Error('消息未被接受')
+      if (api.closed) return
+      if (chat?.session.sessionId === id && input.value === draft) {
+        input.value = ''
+        resizeInput()
+      }
+      if (drafts.get(id) === draft) drafts.delete(id)
+      if (wasRunning) toast(mode === 'steer' ? '指令已插入' : '消息已排队')
+    } catch (error) {
+      current.running = wasRunning
+      if (!api.closed) toast('发送失败，' + errorMessage(error), true)
+    } finally {
+      current.sending = false
+      if (!api.closed) updateChat()
+    }
+  }
+
+  $('composer').onsubmit = event => { event.preventDefault(); void prompt('queue') }
+  input.oninput = () => { resizeInput(); updateSend() }
+  input.onkeydown = event => {
+    if (event.key === 'Enter' && !event.isComposing && !event.shiftKey &&
+        (event.ctrlKey || event.metaKey || window.matchMedia('(pointer: fine)').matches)) {
+      event.preventDefault()
+      void prompt('queue')
+    }
+  }
+  steer.onclick = () => void prompt('steer')
+  stop.onclick = async () => {
+    const current = chat
+    if (!current) return
+    current.stopping = true
+    updateChat()
+    try {
+      await api.rpc('session.cancel', { sessionId: current.session.sessionId })
+      if (chat === current) toast('已请求停止')
+    } catch (error) {
+      if (chat === current) toast('停止失败，' + errorMessage(error), true)
+    } finally {
+      current.stopping = false
+      if (!api.closed) updateChat()
+    }
+  }
+
+  model.onclick = async () => {
+    const current = chat
+    if (!current) return
+    const panel = $('model-list')
+    showSheet(panel, '切换模型')
+    panel.replaceChildren(element('p', 'muted', '正在读取模型…'))
+    try {
+      const fresh = await api.rpc('models.catalog')
+      if (chat !== current || api.closed) return
+      catalog = fresh
+      const selected = current.model ?? catalog.default
+      panel.replaceChildren()
+      for (const group of catalog.groups) {
+        if (!group.models.length) continue
+        panel.append(element('h3', '', group.name || group.id))
+        for (const item of group.models) {
+          const button = element('button', 'choice')
+          const label = element('span', '', item.name || item.id)
+          if (item.name && item.name !== item.id) label.append(element('small', '', item.id))
+          button.append(label)
+          const match = group.id === selected?.provider && item.id === selected.model
+          button.setAttribute('aria-pressed', String(match))
+          if (match) button.append(icon('check'))
+          button.onclick = async () => {
+            const options = panel.querySelectorAll('button')
+            options.forEach(option => { option.disabled = true })
+            try {
+              const result = await api.rpc('session.selectModel', {
+                sessionId: current.session.sessionId, provider: group.id, model: item.id,
+              })
+              if (api.closed || chat !== current) return
+              current.model = result.selected
+              if (!panel.hidden) closeSheet()
+              updateChat()
+              toast('已切换到 ' + (item.name || item.id))
+            } catch (error) {
+              if (!api.closed) toast(errorMessage(error), true)
+            } finally {
+              options.forEach(option => { option.disabled = false })
+            }
           }
-          el.appendChild(box)
-          scrollToBottom()
-        }).catch(function () {
-          box.textContent = '图片:' + (img.name || img.attachmentId) + '(加载失败)'
-          el.appendChild(box)
-        })
-      })(images[i])
-    }
-  }
-
-  // ---- 滚动:吸底模式(用户上滑查看历史时不再强制拉回底部) ----
-  function scrollToBottom(): void {
-    if (!state.stickBottom) return
-    var stream = $('chat-stream')
-    stream.scrollTop = stream.scrollHeight
-  }
-
-  /** 用户滚到离底部 80px 内 = 恢复吸底;否则暂停吸底。 */
-  function bindScrollStick(): void {
-    var stream = $('chat-stream')
-    stream.addEventListener('scroll', function () {
-      state.stickBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 80
-    })
-  }
-
-  /** 把 msgLog 与 DOM 同时窗口化到 CACHE_MAX_MSGS 条,防止长对话内存/DOM 无限增长。 */
-  function trimMsgWindow() {
-    if (state.msgLog.length <= CACHE_MAX_MSGS) return
-    var excess = state.msgLog.length - CACHE_MAX_MSGS
-    state.msgLog = state.msgLog.slice(excess)
-    var els = $('chat-stream').querySelectorAll('.msg')
-    for (var i = 0; i < excess && i < els.length; i++) {
-      var parent = els[i].parentNode
-      if (parent) parent.removeChild(els[i])
-    }
-  }
-
-  function appendMessage(kind, text, images) {
-    var stream = $('chat-stream')
-    hideEmpty(true)
-    var el = document.createElement('div')
-    el.className = 'msg msg-' + kind
-    // 始终创建文本节点(即使为空):流式增量/收尾通过 _textNode 更新,
-    // 不依赖 lastChild(图片节点会占据它)。
-    var textNode = document.createTextNode(text)
-    el.appendChild(textNode)
-    ;(el as any)._textNode = textNode
-    stream.appendChild(el)
-    var entry: any = { kind: kind, text: text }
-    // 历史回放/缓存恢复的消息都已结束,直接渲染 markdown;流式起始的空消息跳过
-    // (appendDelta 会在收尾时渲染,见 finalizeLastAssistant)。
-    if (kind === 'assistant' && text !== '') {
-      ;(el as any)._rawText = text
-      renderAssistantMarkdown(el)
-    }
-    if (images && images.length > 0) {
-      entry.images = images
-      renderImagesInto(el, images, stream)
-    }
-    state.msgLog.push(entry)
-    trimMsgWindow()
-    scrollToBottom()
-    return el
-  }
-
-  function appendTool(name, args, failed) {
-    var stream = $('chat-stream')
-    hideEmpty(true)
-    var el = document.createElement('div')
-    el.className = 'msg msg-tool'
-    // 折叠态:一行标题+参数摘要,点击展开完整参数(不霸屏)。
-    var argBrief = typeof args === 'string' && args.trim() !== '' ? ' ' + String(args).trim().replace(/\s+/g, ' ').slice(0, 70) : ''
-    el.innerHTML = '<span class="tool-name">' + S.escapeHtml(name) + '</span>' +
-      '<span class="tool-state">调用中…</span>' +
-      '<span class="tool-arg">' + S.escapeHtml(argBrief) + '</span>' +
-      '<pre class="tool-args" style="display:none">' + S.escapeHtml(String(args || '').slice(0, 4000)) + '</pre>'
-    ;(el as any)._stateEl = el.querySelector('.tool-state')
-    ;(el as any)._argsEl = el.querySelector('.tool-args')
-    el.addEventListener('click', function () {
-      var a = (el as any)._argsEl
-      if (a) a.style.display = a.style.display === 'none' ? 'block' : 'none'
-    })
-    stream.appendChild(el)
-    state.msgLog.push({ kind: 'tool', text: name + ' 调用中' })
-    trimMsgWindow()
-    scrollToBottom()
-    return el
-  }
-
-  function markLastTool(failed) {
-    var els = $('chat-stream').querySelectorAll('.msg-tool')
-    for (var i = els.length - 1; i >= 0; i--) {
-      var el = els[i]
-      if (el._stateEl && el._stateEl.textContent === '调用中…') {
-        el._stateEl.textContent = failed ? '失败' : '完成'
-        el._stateEl.className = 'tool-state ' + (failed ? 'fail' : 'done')
-        if (state.msgLog[state.msgLog.length - 1] && state.msgLog[state.msgLog.length - 1].kind === 'tool') {
-          state.msgLog[state.msgLog.length - 1].text = state.msgLog[state.msgLog.length - 1].text.replace('调用中', failed ? '失败' : '完成')
-        }
-        persistCache()
-        return
-      }
-    }
-  }
-
-  function lastAssistantEl() {
-    var els = $('chat-stream').querySelectorAll('.msg-assistant')
-    return els.length > 0 ? els[els.length - 1] : null
-  }
-
-  /**
-   * 把某条已结束的 assistant 消息渲染为 markdown。
-   *
-   * 为什么不在流式期间渲染:每个 token 都重新解析并重建 DOM 是 O(n²),手机会明显卡。
-   * 流式期间保持纯文本追加(见 appendDelta),消息结束时渲染一次——这是可接受的取舍,
-   * 而且渲染完就不再改动,不会和后续 delta 打架。
-   */
-  function renderAssistantMarkdown(el) {
-    if (!el || (el as any)._mdRendered === true) return
-    var text = (el as any)._rawText
-    if (typeof text !== 'string' || text === '') return
-    el.innerHTML = renderMarkdown(text)
-    ;(el as any)._mdRendered = true
-  }
-
-  function appendDelta(delta) {
-    var last = state.msgLog[state.msgLog.length - 1]
-    if (!last || last.kind !== 'assistant') {
-      appendMessage('assistant', '', undefined)
-      last = state.msgLog[state.msgLog.length - 1]
-    }
-    last.text += delta
-    var el = lastAssistantEl()
-    if (el) {
-      // 只追加新增 delta(appendData),而非重写整个文本节点——否则每个 token 都 O(n) 重写全文。
-      ;(el as any)._textNode.appendData(delta)
-      ;(el as any)._rawText = last.text
-      el.classList.add('cursor-blink')
-    }
-    scrollToBottom()
-  }
-
-  function replaceLastAssistant(full) {
-    var last = state.msgLog[state.msgLog.length - 1]
-    if (!last || last.kind !== 'assistant') {
-      appendMessage('assistant', full, undefined)
-      return
-    }
-    last.text = full
-    var el = lastAssistantEl()
-    if (el) {
-      ;(el as any)._textNode.textContent = full
-      ;(el as any)._rawText = full
-      el.classList.remove('cursor-blink')
-      renderAssistantMarkdown(el)
-    }
-    persistCache()
-    scrollToBottom()
-  }
-
-  /**
-   * 收尾:socket 侧只发 chunk(没有 assistant/message)时,靠这个把最后一条渲染成
-   * markdown。turn/end 是唯一权威终点信号,所以在那里也调一次。
-   */
-  function finalizeLastAssistant() {
-    var el = lastAssistantEl()
-    if (!el) return
-    el.classList.remove('cursor-blink')
-    if (typeof (el as any)._rawText !== 'string') {
-      // 从未收到 delta(只有最终消息):文本节点本身就是全文。
-      ;(el as any)._rawText = (el as any)._textNode ? (el as any)._textNode.textContent : el.textContent
-    }
-    renderAssistantMarkdown(el)
-  }
-
-  function renderCachedMessage(m) {
-    if (!m || typeof m.text !== 'string') return
-    if (m.kind === 'tool') {
-      var stream = $('chat-stream')
-      hideEmpty(true)
-      var el = document.createElement('div')
-      el.className = 'msg msg-tool'
-      el.textContent = m.text
-      stream.appendChild(el)
-      if (Array.isArray(m.images) && m.images.length > 0) renderImagesInto(el, m.images, stream)
-      scrollToBottom()
-      return
-    }
-    appendMessage(m.kind === 'user' ? 'user' : 'assistant', m.text,
-      Array.isArray(m.images) ? m.images : undefined)
-  }
-
-  function setChatStatus(text, cls) {
-    var el = $('chat-status')
-    el.textContent = text
-    el.className = 'chat-status' + (cls === 'running' ? ' running' : '')
-    state.running = cls === 'running'
-    $('btn-chat-stop').classList.toggle('hidden', !state.running)
-    $('btn-chat-stop').disabled = false
-    updateSteerButton()
-  }
-
-  /** 导出当前会话为 Markdown 并下载。 */
-  function exportSession() {
-    if (state.sessionId === null) return
-    apiAction('session.export', { sessionId: state.sessionId }).then(function (data) {
-      var blob = new Blob([data.markdown], { type: 'text/markdown;charset=utf-8' })
-      var url = URL.createObjectURL(blob)
-      var a = document.createElement('a')
-      a.href = url
-      a.download = 'session-' + state.sessionId.slice(0, 12) + '.md'
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(url)
-      S.toast('已导出 ' + (data.count || 0) + ' 条消息', 'ok')
-    }).catch(function (err) {
-      S.toast('导出失败:' + err.message, 'error')
-    })
-  }
-
-  /** 运行中显示「插入」按钮:可打断当前等待,插入新指令。 */
-  function updateSteerButton() {
-    $('btn-chat-steer').classList.toggle('hidden', !(state.running && state.sessionId !== null))
-  }
-
-  function setConnDot(on) {
-    $('conn-dot').className = 'conn-dot ' + (on ? 'on' : 'off')
-  }
-
-  // ---- 事件流(一次性票:断线必须重新取票,否则审批/提问永远收不到) ----
-  var esDelay = 1000
-  var esAttempts = 0
-  var reconnectTimer: ReturnType<typeof setTimeout> | null = null
-  var esWatchdog: ReturnType<typeof setTimeout> | null = null
-  var statusStripTimer: ReturnType<typeof setInterval> | null = null
-  var eventsGeneration = 0
-  var eventsWasDisconnected = false
-  var historyGeneration = 0
-  function scheduleEventsReconnect(generation) {
-    if (generation !== eventsGeneration || reconnectTimer !== null) return
-    setConnDot(false)
-    esAttempts += 1
-    if (esAttempts === 2) {
-      // 远程访问启用 2 小时后会自动关闭,这是"连不上"最常见的原因;
-      // 静默重试会让用户以为网络坏了,给一次明确提示。
-      setChatStatus('连接中断,自动重连中…若长时间未恢复,请在电脑端「设置 → 远程访问」重新启用', 'err')
-      S.toast('连接中断:若长时间未恢复,请在电脑端重新启用远程访问(启用 2 小时后会自动关闭)', 'error')
-    }
-    reconnectTimer = setTimeout(function () {
-      reconnectTimer = null
-      connectEvents()
-    }, esDelay)
-    esDelay = Math.min(esDelay * 2, 15000)
-  }
-  function connectEvents() {
-    var generation = ++eventsGeneration
-    if (reconnectTimer !== null) {
-      clearTimeout(reconnectTimer)
-      reconnectTimer = null
-    }
-    if (esWatchdog !== null) {
-      clearTimeout(esWatchdog)
-      esWatchdog = null
-    }
-    if (state.es) {
-      try { state.es.close() } catch (e) { /* 忽略 */ }
-      state.es = null
-    }
-    fetch(state.server + '/api/events/ticket', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + state.token, 'x-dsh-device': state.deviceId, 'x-dsh-device-label': navigator.userAgent.slice(0, 60) },
-      body: '{}',
-    }).then(function (res) { return res.json() }).then(function (data) {
-      if (generation !== eventsGeneration) return
-      if (!data.ok || typeof data.ticket !== 'string') {
-        scheduleEventsReconnect(generation)
-        return
-      }
-      var es = new EventSource(state.server + '/api/events?ticket=' + encodeURIComponent(data.ticket))
-      state.es = es
-      // 看门狗:45 秒无任何 data 帧即强制重连——手机休眠会造成半开连接(不触发 onerror,
-      // 绿灯常亮却收不到数据);服务端每 15s 发心跳注释行,但注释行不触发 onmessage,故用时长兜底。
-      var armWatchdog = function () {
-        if (esWatchdog !== null) clearTimeout(esWatchdog)
-        esWatchdog = setTimeout(function () {
-          esWatchdog = null
-          if (generation !== eventsGeneration) return
-          eventsWasDisconnected = true
-          try { es.close() } catch (e) { /* 忽略 */ }
-          if (state.es === es) state.es = null
-          scheduleEventsReconnect(generation)
-        }, 45000)
-      }
-      armWatchdog()
-      es.onopen = function () {
-        if (generation !== eventsGeneration) return
-        setConnDot(true)
-        esDelay = 1000
-        esAttempts = 0
-        if (eventsWasDisconnected && state.sessionId !== null) {
-          // SSE has no replay cursor; reload the current session after a
-          // successful reconnect so events missed during the outage are not
-          // silently omitted from the phone transcript.
-          openSession(state.sessionId, state.currentWsPath)
-        }
-        eventsWasDisconnected = false
-      }
-      es.onerror = function () {
-        if (generation !== eventsGeneration) return
-        if (esWatchdog !== null) { clearTimeout(esWatchdog); esWatchdog = null }
-        eventsWasDisconnected = true
-        try { es.close() } catch (e) { /* 忽略 */ }
-        if (state.es === es) state.es = null
-        scheduleEventsReconnect(generation)
-      }
-      es.onmessage = function (event) {
-        if (generation !== eventsGeneration) return
-        var frame
-        try { frame = JSON.parse(event.data) } catch (e) { return }
-        armWatchdog()
-        handleFrame(frame)
-      }
-    }).catch(function () {
-      if (generation === eventsGeneration) {
-        eventsWasDisconnected = true
-        scheduleEventsReconnect(generation)
-      }
-    })
-  }
-
-  function handleFrame(frame) {
-    if (!frame || !S.isRecord(frame)) return
-    if (frame.method === 'approval/requested' || frame.method === 'approval/resolved') {
-      handleApprovalFrame(frame)
-      return
-    }
-    if (frame.method === 'question/requested' || frame.method === 'question/resolved') {
-      handleQuestionFrame(frame)
-      return
-    }
-    if (frame.method !== 'session/event') return
-    var payload = frame.payload
-    if (!S.isRecord(payload)) return
-    // EventHub 会转发多个会话。只有选中的会话能推进当前聊天的序号。
-    if (state.sessionId === null || payload.sessionId !== state.sessionId) return
-    var event = payload.event
-    if (!S.isRecord(event)) return
-    if (typeof event.seq === 'number') {
-      if (event.seq <= state.lastSeq) return
-      state.lastSeq = event.seq
-    }
-    var data = S.isRecord(event.data) ? event.data : {}
-    switch (event.type) {
-      case 'turn/start':
-        setChatStatus('运行中…', 'running')
-        break
-      case 'turn/end':
-        setChatStatus('空闲', '')
-        // turn/end 是唯一权威终点:在这里收尾,保证消息一定被渲染成 markdown,
-        // 而不依赖 harness 是否额外发 assistant/message。
-        finalizeLastAssistant()
-        persistCache()
-        break
-      case 'user/message': {
-        if (S.isRecord(data.source) && data.source.kind !== 'user') break
-        var parts = S.blocksParts(data.content)
-        if (parts.text.trim() !== '' || parts.images.length > 0) appendMessage('user', parts.text, parts.images)
-        persistCache()
-        break
-      }
-      case 'assistant/chunk': {
-        var chunk = S.isRecord(data.chunk) ? data.chunk : {}
-        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-          appendDelta(chunk.text)
-        } else if (chunk.type === 'finish') {
-          setChatStatus('空闲', '')
-          // 有些路径只发 chunk 不发 turn/end:这里兜底收尾一次(幂等,renderAssistantMarkdown 有标记)。
-          finalizeLastAssistant()
-        }
-        break
-      }
-      case 'assistant/message': {
-        var parts = S.blocksParts(S.isRecord(data.message) ? data.message.content : undefined)
-        if (parts.text !== '') replaceLastAssistant(parts.text)
-        if (parts.images.length > 0) {
-          var aes: any = $('chat-stream').querySelectorAll('.msg-assistant')
-          var targetEl = aes.length > 0 ? aes[aes.length - 1] : null
-          if (targetEl) {
-            renderImagesInto(targetEl, parts.images, $('chat-stream'))
-            var lastA = state.msgLog[state.msgLog.length - 1]
-            if (lastA && lastA.kind === 'assistant') lastA.images = (lastA.images || []).concat(parts.images)
-          }
-        }
-        persistCache()
-        break
-      }
-      case 'tool/call': {
-        appendTool(data.name || '工具', typeof data.arguments === 'string' ? pretty(data.arguments) : '', false)
-        break
-      }
-      case 'tool/result': {
-        markLastTool(data.error !== undefined)
-        var tp = S.blocksParts(S.isRecord(data.message) ? data.message.content : undefined)
-        if (tp.images.length > 0) {
-          var tools: any = $('chat-stream').querySelectorAll('.msg-tool')
-          var toolEl = tools.length > 0 ? tools[tools.length - 1] : null
-          if (toolEl) {
-            renderImagesInto(toolEl, tp.images, $('chat-stream'))
-            var lastT = state.msgLog[state.msgLog.length - 1]
-            if (lastT && lastT.kind === 'tool') lastT.images = (lastT.images || []).concat(tp.images)
-          }
-        }
-        persistCache()
-        break
-      }
-      case 'session/title': {
-        if (typeof data.title === 'string' && data.title.trim() !== '') {
-          $('chat-title').textContent = data.title.trim()
-        }
-        break
-      }
-      default:
-        break
-    }
-  }
-
-  function pretty(raw) {
-    try { return JSON.stringify(JSON.parse(raw), null, 2) } catch (e) { return raw }
-  }
-
-  // ---- 审批 / 提问卡片 ----
-  function handleApprovalFrame(frame) {
-    var payload = S.isRecord(frame.payload) ? frame.payload : {}
-    var sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : ''
-    if (sessionId === '') return
-    if (frame.method === 'approval/requested') {
-      var item = {
-        rpcId: frame.rpcId,
-        sessionId: sessionId,
-        approvalId: String(payload.approvalId || ''),
-        toolName: String(payload.toolName || '工具'),
-        reason: typeof payload.reason === 'string' ? payload.reason : '',
-      }
-      if (!Array.isArray(state.approvals[sessionId])) state.approvals[sessionId] = []
-      state.approvals[sessionId].push(item)
-      if (state.sessionId === sessionId) {
-        renderApprovalCard(item)
-      } else {
-        // 不在当前会话:不能只弹一个转瞬即逝的 toast(用户很可能没注意,而 agent 会一直卡着
-        // 等审批)。改为在会话列表里给该会话打标 + 顶部常驻提示条,可直接点进去应答。
-        markSessionWaiting(sessionId, item.toolName)
-        showPendingBanner(sessionId, item.toolName)
-      }
-    } else {
-      var approvalId = String(payload.approvalId || '')
-      var key = sessionId + ':' + approvalId
-      var cardEl = state.approvalCards[key]
-      if (cardEl) {
-        cardEl.remove()
-        delete state.approvalCards[key]
-      }
-      var list = state.approvals[sessionId]
-      if (Array.isArray(list)) {
-        state.approvals[sessionId] = list.filter(function (a) { return String(a.approvalId) !== approvalId })
-      }
-      // 该会话没有别的未决项了就撤掉等待标记与提示条(可能是在桌面端或机器人通道应答的,
-      // 手机端也要跟着收掉,否则会一直显示一条已经处理完的提示)。
-      clearSessionWaiting(sessionId)
-    }
-  }
-
-  function renderApprovalCard(item) {
-    var key = item.sessionId + ':' + item.approvalId
-    // 去重:同一审批可能因「帧到达」与「切回会话重绘」两条路径各渲染一次,
-    // 不去重就会在聊天里出现两张同样的卡片(两张都能点,先点的成功、后点的报已处理)。
-    var existing = state.approvalCards[key]
-    if (existing && existing.isConnected) return
-    var stream = $('chat-stream')
-    hideEmpty(true)
-    var card = document.createElement('div')
-    card.className = 'interaction-card approval-card'
-    // reason 里常常就是完整命令/参数(harness 只给 toolName + reason 两个文本字段),
-    // 因此按 markdown 渲染:命令行、代码块、多行说明能保留结构;不截断。
-    var detail = item.reason !== '' ? renderMarkdown(item.reason) : '<span class="muted">(未提供命令详情)</span>'
-    card.innerHTML =
-      '<div class="interaction-title">⚠️ 需要审批</div>' +
-      '<div class="interaction-tool"><span class="label">工具</span>' + S.escapeHtml(item.toolName) + '</div>' +
-      '<div class="interaction-reason">' + detail + '</div>' +
-      '<div class="interaction-actions">' +
-      '<button class="btn btn-allow">允许一次</button>' +
-      '<button class="btn btn-deny">拒绝</button></div>'
-    ;(card as any)._renderedText = (card.textContent || '').length
-    var allowBtn = card.querySelector('.btn-allow')
-    var denyBtn = card.querySelector('.btn-deny')
-    if (allowBtn) allowBtn.addEventListener('click', function () { respondApproval(item, 'allowed-once', card) })
-    if (denyBtn) denyBtn.addEventListener('click', function () { respondApproval(item, 'rejected', card) })
-    // 长命令折叠:卡片默认展示前 8 行 + 淡出,点「展开」看全部,避免一条超长命令霸屏。
-    var body = card.querySelector('.interaction-reason')
-    if (body && body.scrollHeight > 260) {
-      body.classList.add('clamped')
-      var toggle = document.createElement('button')
-      toggle.className = 'btn btn-sm btn-toggle-args'
-      toggle.textContent = '展开完整内容'
-      toggle.addEventListener('click', function () {
-        var clamped = body.classList.toggle('clamped')
-        toggle.textContent = clamped ? '展开完整内容' : '收起'
-      })
-      card.insertBefore(toggle, card.querySelector('.interaction-actions'))
-    }
-    stream.appendChild(card)
-    state.approvalCards[key] = card
-    scrollToBottom()
-  }
-
-  function respondApproval(item, outcome, card) {
-    var buttons = card.querySelectorAll('button')
-    buttons.forEach(function (b) { b.disabled = true })
-    apiRespond(item.rpcId, {
-      ok: true,
-      value: { sessionId: item.sessionId, approvalId: item.approvalId, outcome: outcome },
-    }).then(function (receipt) {
-      if (!receipt || receipt.accepted !== true) {
-        buttons.forEach(function (b) { b.disabled = false })
-        S.toast('应答未被接受:' + ((receipt && receipt.reason) || '未知原因'), 'error')
-        return
-      }
-      card.classList.add('done')
-      card.innerHTML = outcome === 'allowed-once' ? '✓ 已允许' : '✗ 已拒绝'
-      delete state.approvalCards[item.sessionId + ':' + item.approvalId]
-      clearSessionWaiting(item.sessionId)
-      S.toast(outcome === 'allowed-once' ? '已允许' : '已拒绝', 'ok')
-    }).catch(function (err) {
-      buttons.forEach(function (b) { b.disabled = false })
-      S.toast('应答失败:' + err.message, 'error')
-    })
-  }
-
-  function handleQuestionFrame(frame) {
-    var payload = S.isRecord(frame.payload) ? frame.payload : {}
-    var sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : ''
-    if (sessionId === '') return
-    if (frame.method === 'question/requested') {
-      if (!Array.isArray(payload.questions) || payload.questions.length === 0) return
-      state.questions[sessionId] = { rpcId: frame.rpcId, sessionId: sessionId, questions: payload.questions }
-      if (state.sessionId === sessionId) renderQuestionCard(state.questions[sessionId])
-      else S.toast('会话 ' + sessionId + ' 需要你回答', 'error')
-    } else {
-      var cardEl = state.questionCards[sessionId]
-      if (cardEl) {
-        cardEl.remove()
-        delete state.questionCards[sessionId]
-      }
-      delete state.questions[sessionId]
-    }
-  }
-
-  function renderQuestionCard(pending) {
-    var stream = $('chat-stream')
-    hideEmpty(true)
-    var card = document.createElement('div')
-    card.className = 'interaction-card question-card'
-    var html = '<div class="interaction-title">❓ 需要你回答</div>'
-    pending.questions.forEach(function (q, i) {
-      var multi = q.multiSelect ? ' <span class="q-multi">(多选)</span>' : ''
-      html += '<div class="q-item">' +
-        '<div class="q-text">' + (pending.questions.length > 1 ? '#' + (i + 1) + ' ' : '') + S.escapeHtml(q.question) + multi + '</div>' +
-        (typeof q.detail === 'string' && q.detail !== '' ? '<div class="q-detail">' + S.escapeHtml(q.detail) + '</div>' : '')
-      if (Array.isArray(q.options) && q.options.length > 0) {
-        q.options.forEach(function (opt, j) {
-          var desc = (opt && typeof opt.description === 'string' && opt.description !== '') ? '<span class="q-desc"> — ' + S.escapeHtml(opt.description) + '</span>' : ''
-          html += '<label class="q-opt"><input type="' + (q.multiSelect ? 'checkbox' : 'radio') + '" name="q-' + i + '" value="' + j + '">' +
-            S.escapeHtml(opt.label) + desc + '</label>'
-        })
-      } else {
-        html += '<div class="q-none">(无选项,请在下方填写)</div>'
-      }
-      html += '</div>'
-    })
-    html += '<div class="q-custom-row"><input class="q-custom" placeholder="补充说明(可选)"></div>' +
-      '<div class="interaction-actions"><button class="btn btn-submit">提交回答</button></div>'
-    card.innerHTML = html
-    card.querySelector('.btn-submit').addEventListener('click', function () { submitQuestion(pending, card) })
-    stream.appendChild(card)
-    state.questionCards[pending.sessionId] = card
-    scrollToBottom()
-  }
-
-  function submitQuestion(pending, card) {
-    var answers = pending.questions.map(function (q, i) {
-      var inputs = card.querySelectorAll('input[name="q-' + i + '"]')
-      var selected = []
-      var hasOptions = inputs.length > 0
-      if (hasOptions && q.multiSelect) {
-        inputs.forEach(function (input) { if (input.checked) selected.push(q.options[Number(input.value)].label) })
-      } else if (hasOptions) {
-        for (var k = 0; k < inputs.length; k++) {
-          if (inputs[k].checked) { selected.push(q.options[Number(inputs[k].value)].label); break }
+          panel.append(button)
         }
       }
-      var customInput = card.querySelector('.q-custom')
-      var custom = customInput && customInput.value.trim() !== '' ? customInput.value.trim() : undefined
-      if (custom !== undefined && !q.multiSelect) return { id: q.id, selected: [], custom: custom }
-      return { id: q.id, selected: selected, custom: custom }
-    })
-    for (var i = 0; i < answers.length; i++) {
-      if (answers[i].selected.length === 0 && !answers[i].custom) {
-        S.toast('请回答每个问题(未答的给「补充说明」)', 'error')
-        return
-      }
+      if (!panel.childElementCount) panel.append(element('p', 'muted', '请先在电脑端「设置 → 模型」添加模型。'))
+    } catch (error) {
+      if (!api.closed) panel.replaceChildren(element('p', 'error', errorMessage(error)))
     }
-    var button = card.querySelector('.btn-submit')
-    button.disabled = true
-    apiRespond(pending.rpcId, {
-      ok: true,
-      value: { sessionId: pending.sessionId, answer: { answers: answers } },
-    }).then(function (receipt) {
-      if (!receipt || receipt.accepted !== true) {
-        button.disabled = false
-        S.toast('回答未被接受:' + ((receipt && receipt.reason) || '未知原因'), 'error')
-        return
-      }
-      card.classList.add('done')
-      card.innerHTML = '✓ 已提交回答(' + answers.length + ' 个问题)'
-      delete state.questionCards[pending.sessionId]
-      delete state.questions[pending.sessionId]
-      S.toast('已提交回答', 'ok')
-    }).catch(function (err) {
-      button.disabled = false
-      S.toast('提交失败:' + err.message, 'error')
-    })
   }
 
-  /** 打开会话时重绘该会话未决的审批/提问卡片。 */
-  function renderPendingCards(sessionId) {
-    var approvals = state.approvals[sessionId]
-    if (Array.isArray(approvals)) {
-      approvals.forEach(function (item) { renderApprovalCard(item) })
-    }
-    var pending = state.questions[sessionId]
-    if (pending) renderQuestionCard(pending)
+  const archive = $<HTMLButtonElement>('btn-archive')
+  const download = $<HTMLButtonElement>('btn-chat-export')
+  $('btn-more').onclick = () => {
+    if (!chat) return
+    archive.querySelector('span')!.textContent = list.isArchived(chat.session.sessionId) ? '恢复到会话列表' : '归档会话'
+    showSheet($('more-panel'), '会话选项')
+  }
+  archive.onclick = async () => {
+    if (!chat) return
+    archive.disabled = true
+    try {
+      const archived = await list.toggleArchive(chat.session.sessionId)
+      if (api.closed) return
+      if (!$('more-panel').hidden) closeSheet()
+      toast(archived ? '已移至「已归档」' : '已恢复到会话列表')
+    } catch (error) {
+      if (!api.closed) toast(errorMessage(error), true)
+    } finally { archive.disabled = false }
+  }
+  download.onclick = async () => {
+    if (!chat) return
+    const id = chat.session.sessionId
+    download.disabled = true
+    try {
+      const text = await api.export(id)
+      if (api.closed) return
+      const file = new Blob([text], { type: 'text/markdown;charset=utf-8' })
+      const link = element('a', '')
+      link.href = URL.createObjectURL(file)
+      link.download = id.replace(/[^\w.-]/g, '_') + '.md'
+      document.body.append(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+      if (!$('more-panel').hidden) closeSheet()
+    } catch (error) {
+      if (!api.closed) toast('导出失败，' + errorMessage(error), true)
+    } finally { download.disabled = false }
   }
 
-  // ---- 会话 ----
-  function openSession(sessionId, cwd) {
-    // 切换会话前,把上一个会话的缓存立即落盘(防抖窗口内的增量不丢、不串会话)。
-    if (state.sessionId !== null && state.sessionId !== sessionId) flushCacheNow()
-    // 会话代数:连点会话时,先发后到的历史响应会清空新会话;用代数守卫丢弃过期响应。
-    var myGen = ++historyGeneration
-    state.sessionId = sessionId
-    state.currentWsPath = cwd || state.currentWsPath
-    state.currentWsId = findWorkspaceId(state.currentWsPath)
-    state.currentWsRoot = null
-    if (state.currentWsId === null) {
-      for (var i = 0; i < state.presetRoots.length; i++) {
-        if (state.presetRoots[i].path === state.currentWsPath) state.currentWsRoot = state.currentWsPath
-      }
-    }
-    clearChat()
-    $('btn-chat-model').classList.remove('hidden')
-    $('chat-title').textContent = '会话'
-    setChatStatus('加载中…', '')
-    closeSidebar()
-    markCurrentRow(sessionId)
-
-    var cached = loadCachedMessages(sessionId)
-    if (cached && cached.length > 0) {
-      cached.forEach(renderCachedMessage)
-      setChatStatus('已加载(本机缓存)', '')
-    }
-
-    // 历史加载带重试:桌面端服务重启/网关瞬时不可达时自动再试,避免一失败就停留在错误态。
-    var loadHistory = function (attempt: number): void {
-      apiRpc('session.history', { sessionId: sessionId, maxMessages: 40 }).then(function (data) {
-        if (myGen !== historyGeneration) return
-        state.lastSeq = -1
-        state.msgLog = []
-        $('chat-stream').querySelectorAll('.msg').forEach(function (el) { el.remove() })
-        hideEmpty(false)
-        var events = data.events || []
-        events.forEach(function (entry) {
-          var ev = entry && S.isRecord(entry.event) ? entry.event : entry
-          handleFrame({ method: 'session/event', payload: { sessionId: sessionId, event: ev } })
-        })
-        setChatStatus(state.msgLog.length > 0 ? '已加载' : '空会话', '')
-        $('btn-chat-export').classList.remove('hidden')
-        persistCache()
-        // 恢复该会话未决的审批/提问卡片(切回会话时仍可应答)
-        renderPendingCards(sessionId)
-      }).catch(function (err) {
-        if (myGen !== historyGeneration) return
-        // 诊断上报:把浏览器侧的真实错误送回桌面端审计(本地排查用,不打扰用户)。
-        try {
-          fetch(state.server + '/api/diag', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', authorization: 'Bearer ' + state.token, 'x-dsh-device': state.deviceId },
-            body: JSON.stringify({ error: String((err && err.message) || err), sessionId: sessionId }),
-          }).catch(function () { })
-        } catch (_e) { /* 上报失败忽略 */ }
-        if (attempt < 2) {
-          setChatStatus('加载中(重试)…', '')
-          setTimeout(function () { loadHistory(attempt + 1) }, 2500)
-          return
-        }
-        setChatStatus('加载失败:' + err.message, '')
-        S.toast('加载历史失败:' + err.message, 'error')
-      })
-    }
-    loadHistory(0)
-  }
-
-  function newSession() {
-    var payload: Record<string, unknown> = {}
-    if (state.currentWsId) payload.workspaceId = state.currentWsId
-    else if (state.currentWsRoot) payload.cwd = state.currentWsRoot
-    var permission = $('session-permission') ? $('session-permission').value : ''
-    apiRpc('session.create', payload).then(function (created) {
-      var sessionId = created.sessionId
-      openSession(sessionId, state.currentWsPath)
-      loadSidebar()
-      if (permission === '') return
-      // 权限预设是可用性增强:命令失败(旧版 harness 无 /permission)时
-      // 会话仍已打开,只提示未生效,绝不让「建了会话却用不了」。
-      executeCommand(sessionId, '/permission ' + permission).catch(function (err) {
-        S.toast('权限未生效:' + err.message, 'error')
-      })
-    }).catch(function (err) {
-      S.toast('新建会话失败:' + err.message, 'error')
-    })
-  }
-
-  /** 新对话工作区选择:先选工作区/预设根,再创建对话(与 harness Web 一致)。 */
-  function openNewsessSheet() {
-    openSheet($('view-newsess'))
-    var select = $('newsess-workspace') as HTMLSelectElement
-    var status = $('newsess-status')
-    status.textContent = '加载工作区…'
-    select.innerHTML = ''
-    Promise.all([
-      apiRpc('workspace.list', {}).catch(function () { return { items: [] } }),
-      apiAction('fs.list', { path: '' }).then(function (d) { return d.roots || [] }).catch(function () { return [] }),
-    ]).then(function (results) {
-      var workspaces = results[0].items || []
-      var roots = results[1].filter(function (r) { return r.isPreset })
-      var opt0 = document.createElement('option')
-      opt0.value = ''
-      opt0.textContent = '(默认目录)'
-      select.appendChild(opt0)
-      workspaces.forEach(function (ws) {
-        var o = document.createElement('option')
-        o.value = 'ws:' + ws.workspaceId
-        o.setAttribute('data-path', ws.path)
-        o.textContent = '📂 ' + (ws.title || ws.path)
-        select.appendChild(o)
-      })
-      roots.forEach(function (root) {
-        var o = document.createElement('option')
-        o.value = 'root:' + root.path
-        o.textContent = '📁 预设根:' + (root.name || root.path)
-        select.appendChild(o)
-      })
-      var selected = ''
-      if (state.currentWsId) selected = 'ws:' + state.currentWsId
-      else if (state.currentWsRoot) selected = 'root:' + state.currentWsRoot
-      if (selected !== '') select.value = selected
-      status.textContent = (workspaces.length === 0 && roots.length === 0)
-        ? '还没有工作区,先点下方「新建工作区」'
-        : ''
-    }).catch(function (err) {
-      status.textContent = '加载失败:' + err.message
-    })
-  }
-
-  /** 从新对话工作区选择结果创建会话。 */
-  function createFromNewsess() {
-    var select = $('newsess-workspace') as HTMLSelectElement
-    var option = select.options[select.selectedIndex] as HTMLOptionElement | null
-    var value = option ? option.value : ''
-    state.currentWsId = null
-    state.currentWsRoot = null
-    state.currentWsPath = null
-    if (value.indexOf('ws:') === 0) {
-      var wsId = value.slice(3)
-      state.currentWsId = wsId
-      var path = option ? option.getAttribute('data-path') || '' : ''
-      if (path !== '') state.currentWsPath = path
-    } else if (value.indexOf('root:') === 0) {
-      var rootPath = value.slice(5)
-      state.currentWsRoot = rootPath
-      state.currentWsPath = rootPath
-    }
-    closeSheet($('view-newsess'))
-    newSession()
-  }
-
-  function sendMessage(mode) {
-    var input = $('chat-input')
-    var text = input.value.trim()
-    mode = mode || selectedSendMode()
-    if (text === '' || state.sessionId === null) {
-      if (state.sessionId === null) S.toast('请先新建或选择一个会话', 'error')
-      return
-    }
+  function disconnect(forget: boolean): void {
+    closeSheet()
+    events.stop()
+    api.close()
+    chat?.dispose()
+    chat = undefined
+    requests.clear()
+    drafts.clear()
+    appearance()
+    window.onpopstate = null
+    if (history.state?.chat) history.replaceState(null, '')
     input.value = ''
-    apiRpc('session.prompt', {
-      sessionId: state.sessionId,
-      mode: mode === 'steer' ? 'steer' : 'queue',
-      content: [{ type: 'text', text: text }],
-    }).then(function () {
-      setChatStatus(mode === 'steer' ? '已插入(打断当前等待)…' : '运行中…', 'running')
-      if (mode === 'steer') appendMessage('user', text, undefined)
-    }).catch(function (err) {
-      S.toast('发送失败:' + err.message, 'error')
-      input.value = text
-    })
+    $<HTMLInputElement>('session-search').value = ''
+    $('workspace-list').replaceChildren()
+    $('messages').replaceChildren()
+    $('model-list').replaceChildren()
+    $('newsess-workspace').replaceChildren()
+    $('toast-host').replaceChildren()
+    $('chat-title').textContent = ''
+    main.classList.remove('in-chat')
+    main.hidden = true
+    pairing.hidden = false
+    resetPairing(forget)
   }
 
-  // ---- 侧边栏 ----
-  function openSidebar() {
-    state.sidebarOpen = true
-    $('sidebar').classList.remove('hidden')
-    $('sidebar-backdrop').classList.remove('hidden')
-    loadSidebar()
+  $('btn-menu').onclick = () => { if (history.state?.chat) history.back(); else listOnly() }
+  window.onpopstate = () => {
+    if (sheet.open) closeSheet()
+    if (history.state?.chat && chat) main.classList.add('in-chat')
+    else listOnly()
   }
-
-  function closeSidebar() {
-    state.sidebarOpen = false
-    $('sidebar').classList.add('hidden')
-    $('sidebar-backdrop').classList.add('hidden')
+  $('btn-open-settings').onclick = $('link-state').onclick = $('chat-status').onclick = () => {
+    showSheet($('settings-panel'), '连接与外观')
   }
+  $('btn-reconnect').onclick = () => { closeSheet(); events.retry() }
+  $('btn-disconnect').onclick = () => disconnect(false)
+  $('btn-forget').onclick = () => disconnect(true)
+}
 
-  function findWorkspaceId(path) {
-    if (!path) return null
-    for (var i = 0; i < state.workspaces.length; i++) {
-      if (state.workspaces[i].path === path) return state.workspaces[i].workspaceId
-    }
-    return null
+const resetPairing = initPairing(init)
+$('btn-sheet-close').onclick = closeSheet
+sheet.onclick = event => {
+  if (event.target !== sheet) return
+  const rect = sheet.getBoundingClientRect()
+  if (event.clientY < rect.top || event.clientY > rect.bottom || event.clientX < rect.left || event.clientX > rect.right) closeSheet()
+}
+
+// iOS 的键盘只收缩可视视口。缩放时不锁尺寸，保留原生放大阅读。
+const viewport = window.visualViewport
+if (viewport) {
+  const resize = () => {
+    if (viewport.scale !== 1) return
+    document.documentElement.style.setProperty('--viewport-height', viewport.height + 'px')
+    resizeInput()
   }
-
-  /** Normalize a path for grouping: strip trailing separators and, on
-   *  Windows, fold the case (a session cwd and a workspace path can differ
-   *  in case or trailing slash yet be the same directory). */
-  function groupKey(path) {
-    if (!path) return ''
-    // 统一分隔符后再小写:同一个目录可能以 `C:\x` 与 `C:/x` 两种形式出现,
-    // 只判 `/^[A-Za-z]:/` 会让正斜杠形式漏掉小写化,于是同一工作区裂成两个桶。
-    var p = String(path).replace(/\\/g, '/').replace(/\/+$/, '')
-    return /^[A-Za-z]:/.test(p) ? p.toLowerCase() : p
-  }
-
-  /** Make a clicked workspace the explicit target of the next new session. */
-  function selectWorkspaceTarget(ws) {
-    if (!ws || typeof ws.path !== 'string') return
-    state.currentWsPath = ws.path
-    state.currentWsId = typeof ws.workspaceId === 'string' ? ws.workspaceId : null
-    state.currentWsRoot = state.currentWsId ? null : ws.path
-  }
-
-  /** Return the selected mode for the next ordinary composer submission. */
-  function selectedSendMode() {
-    var select = $('session-send-mode')
-    return select && select.value === 'steer' ? 'steer' : 'queue'
-  }
-
-  /** Execute a slash command through the ordinary session prompt path. */
-  function executeCommand(sessionId, line) {
-    return apiRpc('session.prompt', {
-      sessionId: sessionId,
-      mode: 'queue',
-      content: [{ type: 'text', text: line }],
-    })
-  }
-
-  /** Set a preset root as the explicit cwd target for the next new session. */
-  function selectPresetRootTarget(root) {
-    if (!root || typeof root.path !== 'string') return
-    state.currentWsPath = root.path
-    state.currentWsId = null
-    state.currentWsRoot = root.path
-  }
-
-  function loadSidebar() {
-    var list = $('workspace-list')
-    list.innerHTML = '<p class="empty">加载中…</p>'
-    Promise.all([
-      apiRpc('workspace.list', {}),
-      apiRpc('session.list', {}),
-      fetch(state.server + '/api/info', { signal: AbortSignal.timeout(10000) }).then(function (r) { return r.json() }).catch(function () { return {} }),
-      apiAction('fs.list', { path: '' }).then(function (d) { return d.roots || [] }).catch(function () { return [] }),
-    ]).then(function (results) {
-      var wsData = results[0]
-      var sessData = results[1]
-      var info = results[2] || {}
-      var workspaces = wsData.items || []
-      var presetRoots = results[3].filter(function (r) { return r.isPreset })
-      state.presetRoots = presetRoots
-      // 隐藏:子代理会话(origin)、未发生的空会话(blank)、已归档会话。
-      var archivedIds = wsData.archivedSessionIds || []
-      var archived = new Set(archivedIds)
-      var sessions = (sessData.items || []).filter(function (s) {
-        return !s.origin && !s.blank && !archived.has(s.sessionId)
-      })
-      // 已归档会话单独收进底部「已归档」分组,可一键恢复或打开查看。
-      var archivedList = (sessData.items || []).filter(function (s) {
-        return !s.origin && !s.blank && archived.has(s.sessionId)
-      })
-      archivedList.sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0) })
-      sessions.sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0) })
-      // 机器人通道的固定对话会话(QQ/Telegram 聊天)→ 置顶分组,手机直接看到。
-      var botChatIds = new Set(info.chatSessionIds || [])
-      var botChats = sessions.filter(function (s) { return botChatIds.has(s.sessionId) })
-      // 未命名的机器人对话给出可读的占位名(否则满屏"新会话"分不清)。
-      botChats.forEach(function (s) {
-        if (!s.title) s.title = '机器人对话'
-      })
-      var rest = sessions.filter(function (s) { return !botChatIds.has(s.sessionId) })
-      var byPath = {}
-      workspaces.forEach(function (ws) {
-        ws.sessions = []
-        byPath[groupKey(ws.path)] = ws
-      })
-      presetRoots.forEach(function (root) { root.sessions = [] })
-      var rootByPath = {}
-      presetRoots.forEach(function (root) { rootByPath[groupKey(root.path)] = root })
-      var unmatched = []
-      rest.forEach(function (s) {
-        var key = groupKey(s.cwd)
-        if (key !== '') {
-          // 会话建在预设根的子目录里、或 cwd 大小写/结尾斜杠不同,仍算那个工作区;
-          // 只有真正不属于任何项目的会话才落到「最近」。
-          // groupKey 已把分隔符统一成 `/`,所以这里一律用 `/` 判前缀。
-          var ws = byPath[key]
-          if (ws) { ws.sessions.push(s); return }
-          var root = rootByPath[key]
-          if (root) { root.sessions.push(s); return }
-          var inside = workspaces.find(function (w) { var wk = groupKey(w.path); return wk !== '' && key.indexOf(wk + '/') === 0 })
-          if (inside !== undefined) { inside.sessions.push(s); return }
-          var insideRoot = presetRoots.find(function (r) { var rk = groupKey(r.path); return rk !== '' && key.indexOf(rk + '/') === 0 })
-          if (insideRoot !== undefined) { insideRoot.sessions.push(s); return }
-        }
-        unmatched.push(s)
-      })
-      state.workspaces = workspaces
-      state.currentWsId = findWorkspaceId(state.currentWsPath) || state.currentWsId
-      renderSidebar(unmatched, botChats, presetRoots, archivedList)
-    }).catch(function (err) {
-      list.innerHTML = '<p class="empty">加载失败:' + S.escapeHtml(err.message) + '</p>'
-    })
-  }
-
-  function sessionTitle(s) {
-    return (s.projections && s.projections.values && s.projections.values.title) || '新会话'
-  }
-
-  function renderSidebar(unmatched, botChats, presetRoots, archivedList) {
-    var list = $('workspace-list')
-    list.innerHTML = ''
-    var frag = document.createDocumentFragment()
-    // 机器人通道对话(QQ/Telegram 聊天)置顶,手机直接看到。
-    if (botChats && botChats.length > 0) {
-      frag.appendChild(wsGroupElement('🤖 机器人对话', null, botChats, true))
-    }
-    if (unmatched.length > 0) {
-      frag.appendChild(wsGroupElement('最近', null, unmatched, true))
-    }
-    state.workspaces.forEach(function (ws, i) {
-      frag.appendChild(wsGroupElement(ws.title || ws.path, ws, ws.sessions, unmatched.length === 0 && i === 0))
-    })
-    // 预设工作区根本身也可作为工作区(新建会话/任务直接落在根目录)。
-    if (presetRoots && presetRoots.length > 0) {
-      presetRoots.forEach(function (root, i) {
-        frag.appendChild(presetRootGroupElement(root, unmatched.length === 0 && state.workspaces.length === 0 && i === 0))
-      })
-    }
-    // 已归档会话:折叠分组,可恢复或打开查看(归档 = 只隐藏,日志仍在)。
-    if (archivedList && archivedList.length > 0) {
-      frag.appendChild(archivedGroupElement(archivedList))
-    }
-    if (state.workspaces.length === 0 && unmatched.length === 0 && (!presetRoots || presetRoots.length === 0) &&
-        (!archivedList || archivedList.length === 0)) {
-      var empty = document.createElement('p')
-      empty.className = 'empty'
-      empty.textContent = '还没有工作区,点上方「新建工作区」添加'
-      frag.appendChild(empty)
-    }
-    list.appendChild(frag)
-  }
-
-  /** 底部「已归档」折叠分组:列出已归档会话,可一键恢复(或点开查看内容)。 */
-  function archivedGroupElement(sessions) {
-    var group = document.createElement('div')
-    group.className = 'ws-group'
-    var head = document.createElement('div')
-    head.className = 'ws-item'
-    var title = document.createElement('span')
-    title.className = 'ws-name'
-    title.textContent = '🗄 已归档'
-    var count = document.createElement('span')
-    count.className = 'ws-count'
-    count.textContent = String(sessions.length)
-    var arrow = document.createElement('span')
-    arrow.className = 'ws-arrow'
-    arrow.textContent = '›'
-    head.appendChild(title)
-    head.appendChild(count)
-    head.appendChild(arrow)
-    var body = document.createElement('div')
-    body.className = 'ws-body'
-    sessions.slice(0, 30).forEach(function (s) {
-      var row = document.createElement('div')
-      row.className = 'session-row'
-      var t = document.createElement('span')
-      t.className = 'session-title'
-      t.textContent = sessionTitle(s)
-      row.appendChild(t)
-      var restore = document.createElement('button')
-      restore.className = 'row-act'
-      restore.textContent = '↩'
-      restore.title = '恢复会话(重新显示在列表)'
-      restore.addEventListener('click', function (event) {
-        event.stopPropagation()
-        restoreSession(s.sessionId)
-      })
-      row.appendChild(restore)
-      row.addEventListener('click', function () { openSession(s.sessionId, s.cwd) })
-      body.appendChild(row)
-    })
-    if (sessions.length > 30) {
-      var more = document.createElement('p')
-      more.className = 'empty'
-      more.textContent = '…还有 ' + (sessions.length - 30) + ' 个(桌面端会话管理可查全部)'
-      body.appendChild(more)
-    }
-    head.addEventListener('click', function () {
-      var open = head.classList.toggle('open')
-      body.classList.toggle('open', open)
-    })
-    group.appendChild(head)
-    group.appendChild(body)
-    return group
-  }
-
-  function sessionRowElement(s, cwd) {
-    var row = document.createElement('div')
-    row.className = 'session-row' + (s.sessionId === state.sessionId ? ' current' : '')
-    ;(row as any)._sid = s.sessionId
-    var t = document.createElement('span')
-    t.className = 'session-title' + (s.blank ? ' blank' : '')
-    t.textContent = sessionTitle(s)
-    row.appendChild(t)
-    if (s.running) {
-      var b = document.createElement('span')
-      b.className = 'session-badge'
-      b.textContent = '运行中'
-      row.appendChild(b)
-    }
-    var archive = document.createElement('button')
-    archive.className = 'row-act'
-    archive.textContent = '🗄'
-    archive.title = '归档会话'
-    archive.addEventListener('click', function (event) {
-      event.stopPropagation()
-      archiveSession(s.sessionId)
-    })
-    row.appendChild(archive)
-    row.addEventListener('click', function () { openSession(s.sessionId, s.cwd || cwd) })
-    return row
-  }
-
-  /** 预设工作区根组:根本身作为工作区使用(新建会话/浏览/移除)。 */
-  function presetRootGroupElement(root, openDefault) {
-    var group = document.createElement('div')
-    group.className = 'ws-group'
-
-    var head = document.createElement('div')
-    head.className = 'ws-item' + (openDefault ? ' open' : '')
-    var title = document.createElement('span')
-    title.className = 'ws-name'
-    title.textContent = '📁 ' + root.name
-    var count = document.createElement('span')
-    count.className = 'ws-count'
-    count.textContent = String((root.sessions || []).length)
-    var arrow = document.createElement('span')
-    arrow.className = 'ws-arrow'
-    arrow.textContent = '›'
-    head.appendChild(title)
-    head.appendChild(count)
-    head.appendChild(arrow)
-    var browse = document.createElement('button')
-    browse.className = 'row-act'
-    browse.textContent = '📂'
-    browse.title = '浏览文件夹'
-    browse.addEventListener('click', function (event) {
-      event.stopPropagation()
-      closeSidebar()
-      openFsBrowser(root.path, null)
-    })
-    head.appendChild(browse)
-    var del = document.createElement('button')
-    del.className = 'row-act'
-    del.textContent = '🔒'
-    del.title = '移除预设根请在桌面端确认'
-    del.disabled = true
-    del.addEventListener('click', function (event) {
-      event.stopPropagation()
-      if (!window.confirm('移除预设根「' + root.path + '」？只移除注册,不会删除文件。')) return
-      apiAction('fs.removeRoot', { path: root.path }).then(function () {
-        S.toast('已移除预设根', 'ok')
-        loadSidebar()
-      }).catch(function (err) { S.toast('移除失败:' + err.message, 'error') })
-    })
-    head.appendChild(del)
-
-    var body = document.createElement('div')
-    body.className = 'ws-body' + (openDefault ? ' open' : '')
-    ;(root.sessions || []).forEach(function (s) {
-      body.appendChild(sessionRowElement(s, root.path))
-    })
-    if (!root.sessions || root.sessions.length === 0) {
-      var empty = document.createElement('p')
-      empty.className = 'empty'
-      empty.textContent = '暂无会话'
-      body.appendChild(empty)
-    }
-    var newBtn = document.createElement('button')
-    newBtn.className = 'btn btn-block'
-    newBtn.textContent = '＋ 在此新建会话'
-    newBtn.title = '以该目录为工作目录新建会话'
-    newBtn.addEventListener('click', function () {
-      state.currentWsId = null
-      state.currentWsRoot = root.path
-      state.currentWsPath = root.path
-      closeSidebar()
-      newSession()
-    })
-    body.appendChild(newBtn)
-
-    head.addEventListener('click', function () {
-      selectPresetRootTarget(root)
-      var open = head.classList.toggle('open')
-      body.classList.toggle('open', open)
-    })
-    group.appendChild(head)
-    group.appendChild(body)
-    return group
-  }
-
-  function wsGroupElement(name, ws, sessions, openDefault) {
-    var group = document.createElement('div')
-    group.className = 'ws-group'
-
-    var head = document.createElement('div')
-    head.className = 'ws-item' + (openDefault ? ' open' : '')
-    var title = document.createElement('span')
-    title.className = 'ws-name'
-    title.textContent = name
-    var count = document.createElement('span')
-    count.className = 'ws-count'
-    count.textContent = String(sessions.length)
-    var arrow = document.createElement('span')
-    arrow.className = 'ws-arrow'
-    arrow.textContent = '›'
-    head.appendChild(title)
-    head.appendChild(count)
-    head.appendChild(arrow)
-    if (ws) {
-      var browse = document.createElement('button')
-      browse.className = 'row-act'
-      browse.textContent = '📂'
-      browse.title = '浏览工作区文件夹'
-      browse.addEventListener('click', function (event) {
-        event.stopPropagation()
-        closeSidebar()
-        openFsBrowser(ws.path, null)
-      })
-      head.appendChild(browse)
-      var del = document.createElement('button')
-      del.className = 'row-act'
-      del.textContent = '🗑'
-      del.title = '删除工作区(仅移除注册,不删文件)'
-      del.addEventListener('click', function (event) {
-        event.stopPropagation()
-        deleteWorkspace(ws)
-      })
-      head.appendChild(del)
-    }
-
-    var body = document.createElement('div')
-    body.className = 'ws-body' + (openDefault ? ' open' : '')
-    if (sessions.length === 0) {
-      var empty = document.createElement('p')
-      empty.className = 'empty'
-      empty.textContent = '暂无会话'
-      body.appendChild(empty)
-    } else {
-      sessions.forEach(function (s) {
-        body.appendChild(sessionRowElement(s, ws ? ws.path : undefined))
-      })
-    }
-
-    head.addEventListener('click', function () {
-      selectWorkspaceTarget(ws)
-      var open = head.classList.toggle('open')
-      body.classList.toggle('open', open)
-    })
-    group.appendChild(head)
-    group.appendChild(body)
-    return group
-  }
-
-  function markCurrentRow(sessionId) {
-    var rows = document.querySelectorAll('.session-row')
-    rows.forEach(function (row) {
-      row.classList.toggle('current', (row as any)._sid === sessionId)
-    })
-    // 切回某会话时,该会话若已无未决审批就撤掉等待标记。
-    if (sessionId !== null && sessionId !== undefined) clearSessionWaiting(sessionId)
-  }
-
-  /**
-   * 会话「等待审批」标记。
-   *
-   * 为什么需要:审批请求可能属于**当前没在看的会话**(定时任务、机器人通道或另一个会话)。
-   * 此前只弹一个 3.2 秒的 toast,用户很容易错过,而 agent 会一直卡在那里等;
-   * 在侧边栏会话行打标 + 顶部常驻提示条,用户扫一眼就知道要去哪应答。
-   */
-  function markSessionWaiting(sessionId, toolName) {
-    var rows = document.querySelectorAll('.session-row')
-    rows.forEach(function (row) {
-      if ((row as any)._sid !== sessionId) return
-      row.classList.add('waiting')
-      var badge = row.querySelector('.row-waiting')
-      if (!badge) {
-        badge = document.createElement('span')
-        badge.className = 'row-waiting'
-        row.appendChild(badge)
-      }
-      badge.textContent = '⚠ 待审批' + (toolName ? ':' + String(toolName).slice(0, 12) : '')
-      ;(badge as any).title = '该会话正在等待你的审批,点进会话即可应答'
-    })
-  }
-
-  function clearSessionWaiting(sessionId) {
-    var pending = state.approvals[sessionId]
-    if (Array.isArray(pending) && pending.length > 0) return
-    if (state.questions[sessionId] !== undefined) return
-    var rows = document.querySelectorAll('.session-row')
-    rows.forEach(function (row) {
-      if ((row as any)._sid !== sessionId) return
-      row.classList.remove('waiting')
-      var badge = row.querySelector('.row-waiting')
-      if (badge) badge.remove()
-    })
-    hidePendingBanner(sessionId)
-  }
-
-  /** 顶部常驻提示条:有待审批时一直显示,点「去处理」直接切到那个会话。 */
-  function showPendingBanner(sessionId, toolName) {
-    var bar = $('pending-banner')
-    if (!bar) return
-    bar.classList.remove('hidden')
-    bar.innerHTML = ''
-    var text = document.createElement('span')
-    text.className = 'pending-banner-text'
-    text.textContent = '⚠️ 有会话在等待审批:' + (toolName ? '工具 ' + toolName : '未知工具')
-    var go = document.createElement('button')
-    go.className = 'btn btn-sm'
-    go.textContent = '去处理'
-    go.addEventListener('click', function () {
-      openSession(sessionId, state.currentWsPath)
-      hidePendingBanner(sessionId)
-    })
-    var close = document.createElement('button')
-    close.className = 'btn btn-sm'
-    close.textContent = '稍后'
-    close.addEventListener('click', function () { hidePendingBanner(sessionId) })
-    bar.appendChild(text)
-    bar.appendChild(go)
-    bar.appendChild(close)
-    ;(bar as any)._sid = sessionId
-  }
-
-  function hidePendingBanner(sessionId) {
-    var bar = $('pending-banner')
-    if (!bar) return
-    if (sessionId !== undefined && (bar as any)._sid !== sessionId) return
-    bar.classList.add('hidden')
-    bar.innerHTML = ''
-    ;(bar as any)._sid = null
-  }
-
-  // ---- 新建工作区(仅限预设根目录) ----
-  function openNewWsSheet() {
-    var statusEl = $('newws-status')
-    statusEl.textContent = '加载预设目录…'
-    openSheet($('view-newws'))
-    apiAction('workspace.subdirs').then(function (data) {
-      var roots = data.roots || []
-      if (roots.length === 0) {
-        statusEl.textContent = '尚未配置预设工作区根目录:请在电脑端「设置 → 远程访问 → 预设工作区根目录」中添加'
-      } else {
-        statusEl.textContent = ''
-      }
-      renderPresetRoots(roots)
-      var select = $('newws-root')
-      select.innerHTML = ''
-      roots.forEach(function (item) {
-        var opt = document.createElement('option')
-        opt.value = item.root
-        opt.textContent = item.root
-        select.appendChild(opt)
-      })
-    }).catch(function (err) {
-      statusEl.textContent = '加载失败:' + err.message
-    })
-  }
-
-  function renderPresetRoots(roots) {
-    var host = $('newws-roots')
-    host.innerHTML = ''
-    roots.forEach(function (item) {
-      var group = document.createElement('div')
-      group.className = 'ws-group'
-      var head = document.createElement('div')
-      head.className = 'ws-item'
-      var title = document.createElement('span')
-      title.className = 'ws-name'
-      title.textContent = item.root
-      head.appendChild(title)
-      var body = document.createElement('div')
-      body.className = 'ws-body open'
-      if (item.dirs.length === 0) {
-        var empty = document.createElement('p')
-        empty.className = 'empty'
-        empty.textContent = '该目录下还没有子文件夹'
-        body.appendChild(empty)
-      } else {
-        item.dirs.forEach(function (dir) {
-          var row = document.createElement('div')
-          row.className = 'session-row'
-          var t = document.createElement('span')
-          t.className = 'session-title'
-          t.textContent = dir.name
-          var b = document.createElement('span')
-          b.className = 'session-badge'
-          b.textContent = '使用'
-          row.appendChild(t)
-          row.appendChild(b)
-          row.addEventListener('click', function () { useWorkspacePath(dir.path, dir.name) })
-          body.appendChild(row)
-        })
-      }
-      head.addEventListener('click', function () {
-        var open = head.classList.toggle('open')
-        body.classList.toggle('open', open)
-      })
-      group.appendChild(head)
-      group.appendChild(body)
-      host.appendChild(group)
-    })
-  }
-
-  /** 把已有子目录注册为工作区(预设根目录下,远程端允许)。 */
-  function useWorkspacePath(path, name) {
-    var statusEl = $('newws-status')
-    statusEl.textContent = '正在注册「' + name + '」…'
-    apiRpc('workspace.create', { path: path }).then(function (created) {
-      selectWorkspaceTarget({ workspaceId: created.workspaceId, path: path })
-      S.toast('工作区已就绪:' + name, 'ok')
-      statusEl.textContent = ''
-      closeSheet($('view-newws'))
-      loadSidebar()
-      fillWorkspaceSelect(created.workspaceId).catch(function (err) { S.toast(err.message, 'error') })
-      // 与 harness Web 一致:建好工作区后直接进入「新对话」选择。
-      openNewsessSheet()
-    }).catch(function (err) {
-      statusEl.textContent = '注册失败:' + err.message
-    })
-  }
-
-  /** 在预设根目录下新建文件夹并注册为工作区。 */
-  function createNewWorkspace() {
-    var root = $('newws-root').value
-    var name = $('newws-name').value.trim()
-    if (root === '') {
-      S.toast('请先选择预设根目录', 'error')
-      return
-    }
-    if (name === '' || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('..') >= 0) {
-      S.toast('请输入合法的文件夹名(不含路径分隔符)', 'error')
-      return
-    }
-    var statusEl = $('newws-status')
-    statusEl.textContent = '正在创建「' + name + '」…'
-    apiAction('workspace.createNew', { root: root, name: name }).then(function (created) {
-      selectWorkspaceTarget({ workspaceId: created.workspaceId, path: created.path || root + '/' + name })
-      S.toast('工作区已创建:' + name, 'ok')
-      statusEl.textContent = ''
-      $('newws-name').value = ''
-      closeSheet($('view-newws'))
-      loadSidebar()
-      fillWorkspaceSelect(created.workspaceId).catch(function (err) { S.toast(err.message, 'error') })
-      // 与 harness Web 一致:建好工作区后直接进入「新对话」选择。
-      openNewsessSheet()
-    }).catch(function (err) {
-      statusEl.textContent = '创建失败:' + err.message
-    })
-  }
-
-  /** 归档会话(隐藏出列表;日志保留,可在底部「已归档」随时恢复)。 */
-  function archiveSession(sessionId) {
-    if (!window.confirm('归档会话 ' + sessionId + '?\n(归档后从列表隐藏;可在侧边栏底部「已归档」一键恢复)')) return
-    apiRpc('workspace.archiveSession', { sessionId: sessionId }).then(function () {
-      S.toast('会话已归档', 'ok')
-      if (state.sessionId === sessionId) {
-        state.sessionId = null
-        clearChat()
-        setChatStatus('空闲', '')
-      }
-      loadSidebar()
-    }).catch(function (err) {
-      S.toast('归档失败:' + err.message, 'error')
-    })
-  }
-
-  /** 恢复(取消归档)会话:从注册表移除后重新显示在对应列表。 */
-  function restoreSession(sessionId) {
-    apiRpc('workspace.unarchiveSession', { sessionId: sessionId }).then(function (result) {
-      var note = result && result.note ? result.note : '会话已恢复'
-      S.toast(note, 'ok')
-      loadSidebar()
-    }).catch(function (err) {
-      S.toast('恢复失败:' + err.message, 'error')
-    })
-  }
-
-  /** 删除工作区(仅移除注册,不删除磁盘文件;会话退回"最近"分组)。 */
-  function deleteWorkspace(ws) {
-    if (!window.confirm('删除工作区「' + (ws.title || ws.path) + '」?\n(仅移除注册,不删除磁盘文件)')) return
-    apiRpc('workspace.delete', { workspaceId: ws.workspaceId }).then(function () {
-      S.toast('工作区已删除', 'ok')
-      loadSidebar()
-      fillWorkspaceSelect().catch(function (err) { S.toast(err.message, 'error') })
-    }).catch(function (err) {
-      S.toast('删除失败:' + err.message, 'error')
-    })
-  }
-
-  // ---- 任务 ----
-  function fillWorkspaceSelect(selectedId?: string) {
-    return apiRpc('workspace.list', {}).then(function (data) {
-      var select = $('task-workspace')
-      select.innerHTML = ''
-      var items = data.items || []
-      var opt = document.createElement('option')
-      opt.value = ''
-      opt.textContent = '(默认目录)'
-      select.appendChild(opt)
-      items.forEach(function (item) {
-        var o = document.createElement('option')
-        o.value = item.workspaceId
-        o.textContent = item.title || item.path
-        if (selectedId && item.workspaceId === selectedId) o.selected = true
-        select.appendChild(o)
-      })
-      // 预设工作区根本身也可作为工作区(任务落在根目录)。
-      return apiAction('fs.list', { path: '' }).then(function (d) {
-        (d.roots || []).filter(function (r) { return r.isPreset }).forEach(function (root) {
-          var o = document.createElement('option')
-          o.value = 'cwd:' + root.path
-          o.textContent = '📁 预设根:' + root.name
-          if (state.currentWsRoot === root.path) o.selected = true
-          select.appendChild(o)
-        })
-      }).catch(function () { /* 预设根列表不可用时忽略 */ })
-    })
-  }
-
-  function loadModels() {
-    return apiRpc('models.catalog', {}).then(function (data) {
-      var host = data.default || {}
-      state.defaultModel = (typeof host.provider === 'string' && typeof host.model === 'string')
-        ? { provider: host.provider, model: host.model }
-        : null
-      var groups = data.groups || []
-      var select = $('task-model')
-      select.innerHTML = ''
-      // 预设模型(桌面端设置的默认模型)置顶并默认选中。
-      if (state.defaultModel) {
-        var preset = document.createElement('option')
-        preset.value = 'default'
-        preset.textContent = '⭐ 预设模型(' + state.defaultModel.provider + ' / ' + state.defaultModel.model + ')'
-        preset.selected = true
-        select.appendChild(preset)
-      }
-      groups.forEach(function (group) {
-        group.models.forEach(function (model) {
-          var o = document.createElement('option')
-          o.value = group.id + '|' + model.id
-          o.textContent = (group.name || group.id) + ' / ' + (model.name || model.id)
-          select.appendChild(o)
-        })
-      })
-      if (select.options.length === 0) {
-        var empty = document.createElement('option')
-        empty.value = ''
-        empty.textContent = '(未配置模型)'
-        select.appendChild(empty)
-      }
-      return groups
-    })
-  }
-
-  function runTask() {
-    var prompt = $('task-prompt').value.trim()
-    if (prompt === '') {
-      S.toast('请填写任务描述', 'error')
-      return
-    }
-    var workspaceValue = $('task-workspace').value
-    var modelValue = $('task-model').value
-    var statusEl = $('task-status')
-    statusEl.textContent = '正在创建会话…'
-    statusEl.className = 'conn-status'
-    var payload: Record<string, unknown> = {}
-    if (workspaceValue.indexOf('cwd:') === 0) payload.cwd = workspaceValue.slice(4)
-    else if (workspaceValue !== '') payload.workspaceId = workspaceValue
-    apiRpc('session.create', payload).then(function (created) {
-      var sessionId = created.sessionId
-      if (modelValue === 'default' && state.defaultModel) {
-        // 预设模型:显式应用(与桌面端一致,不随 harness 默认漂移)。
-        return apiRpc('session.selectModel', { sessionId: sessionId, provider: state.defaultModel.provider, model: state.defaultModel.model })
-          .then(function () { return sessionId })
-      }
-      if (modelValue !== '') {
-        var parts = modelValue.split('|')
-        return apiRpc('session.selectModel', { sessionId: sessionId, provider: parts[0], model: parts[1] })
-          .then(function () { return sessionId })
-      }
-      return sessionId
-    }).then(function (sessionId) {
-      return apiRpc('session.prompt', {
-        sessionId: sessionId,
-        mode: 'queue',
-        content: [{ type: 'text', text: prompt }],
-      }).then(function () { return sessionId })
-    }).then(function (sessionId) {
-      statusEl.textContent = '任务已启动 ✓'
-      statusEl.className = 'conn-status ok'
-      closeSheet($('view-task'))
-      openSession(sessionId, typeof payload.cwd === 'string' && payload.cwd !== '' ? payload.cwd : undefined)
-      loadSidebar()
-    }).catch(function (err) {
-      statusEl.textContent = '启动失败:' + err.message
-      statusEl.className = 'conn-status err'
-    })
-  }
-
-  // ---- 弹层 ----
-  function uploadPhoneWallpaper() {
-    var input = $('wallpaper-upload-input') as HTMLInputElement
-    if (input === null || input.files === null || input.files.length === 0) return
-    var file = input.files[0]
-    var reader = new FileReader()
-    reader.onload = function () {
-      var dataUrl = typeof reader.result === 'string' ? reader.result : ''
-      if (dataUrl === '') { S.toast('读取图片失败', 'error'); return }
-      if (file.size > 12 * 1024 * 1024) { S.toast('图片过大(限 12MB)', 'error'); return }
-      S.toast('上传壁纸中…', '')
-      apiAction('appearance.uploadPhoneWallpaper', { data: dataUrl }).then(function () {
-        S.toast('壁纸已设为手机背景', 'ok')
-        loadWallpapers()
-        applyWallpaper(state.server)
-      }).catch(function (err) {
-        S.toast('上传失败:' + err.message, 'error')
-      })
-    }
-    reader.onerror = function () { S.toast('读取图片失败', 'error') }
-    reader.readAsDataURL(file)
-    input.value = ''
-  }
-
-  function loadWallpapers() {
-    var host = $('set-wallpapers')
-    fetch(state.server + '/api/wallpapers', {
-      signal: AbortSignal.timeout(10000),
-      headers: { authorization: 'Bearer ' + state.token, 'x-dsh-device': state.deviceId },
-    }).then(function (res) {
-      return res.json()
-    }).then(function (data) {
-      if (!data.ok || !Array.isArray(data.items) || data.items.length === 0) {
-        host.innerHTML = '<p class="empty">暂无可用壁纸</p>'
-        return
-      }
-      host.innerHTML = ''
-      data.items.forEach(function (item) {
-        var cell = document.createElement('div')
-        cell.className = 'wallpaper-cell' + (item.active ? ' active' : '')
-        if (item.thumb) {
-          var img = document.createElement('img')
-          img.src = item.thumb
-          img.alt = item.name
-          img.loading = 'lazy'
-          cell.appendChild(img)
-        } else {
-          var ph = document.createElement('div')
-          ph.className = 'wallpaper-cell-ph'
-          ph.textContent = '🖼'
-          cell.appendChild(ph)
-        }
-        var name = document.createElement('span')
-        name.textContent = item.name
-        cell.appendChild(name)
-        cell.addEventListener('click', function () {
-          applyPhoneWallpaper(item, cell)
-        })
-        host.appendChild(cell)
-      })
-    }).catch(function () {
-      host.innerHTML = '<p class="empty">壁纸加载失败</p>'
-    })
-  }
-
-  function applyPhoneWallpaper(item, cell) {
-    var request = item.id === 'default'
-      ? apiAction('appearance.clearPhoneWallpaper')
-      : apiAction('appearance.setPhoneWallpaper', { path: item.path })
-    request.then(function () {
-      S.toast('壁纸已切换:' + item.name, 'ok')
-      document.querySelectorAll('.wallpaper-cell').forEach(function (c) { c.classList.remove('active') })
-      cell.classList.add('active')
-      // 重新拉取背景(带时间戳防缓存)。
-      applyWallpaper(state.server)
-    }).catch(function (err) {
-      S.toast('切换失败:' + err.message, 'error')
-    })
-  }
-
-  // ---- 定时任务 ----
-  function addScheduled() {
-    var expr = $('sched-expr').value.trim()
-    var desc = $('sched-desc').value.trim()
-    if (expr === '' || desc === '') {
-      S.toast('请填写表达式和任务描述', 'error')
-      return
-    }
-    apiAction('sched.add', { expr: expr, description: desc }).then(function (data) {
-      S.toast(data.message || '已添加', 'ok')
-      $('sched-expr').value = ''
-      $('sched-desc').value = ''
-      loadScheduled()
-    }).catch(function (err) {
-      S.toast('添加失败:' + err.message, 'error')
-    })
-  }
-
-  // ---- 预设工作区根目录管理(PWA 端) ----
-  function openModelSheet() {
-    openSheet($('view-model'))
-    var list = $('model-list')
-    list.innerHTML = '<p class="empty">加载中…</p>'
-    apiRpc('models.catalog', {}).then(function (data) {
-      var groups = data.groups || []
-      list.innerHTML = ''
-      groups.forEach(function (group) {
-        var head = document.createElement('div')
-        head.className = 'model-group'
-        head.textContent = (group.name || group.id) + ' / ' + group.id
-        list.appendChild(head)
-        group.models.forEach(function (model) {
-          var row = document.createElement('div')
-          row.className = 'model-row'
-          var name = document.createElement('span')
-          name.className = 'model-name'
-          name.textContent = model.name || model.id
-          row.appendChild(name)
-          var state2 = document.createElement('span')
-          state2.className = 'model-id'
-          state2.textContent = model.id
-          row.appendChild(state2)
-          row.addEventListener('click', function () {
-            apiRpc('session.selectModel', { sessionId: state.sessionId, provider: group.id, model: model.id }).then(function () {
-              S.toast('已切换:' + group.id + '/' + model.id, 'ok')
-              closeSheet($('view-model'))
-              setChatStatus('已切换模型 ' + model.id, '')
-            }).catch(function (err) {
-              S.toast('切换失败:' + err.message, 'error')
-            })
-          })
-          list.appendChild(row)
-        })
-      })
-      if (groups.length === 0) list.innerHTML = '<p class="empty">(未配置模型)</p>'
-    }).catch(function (err) {
-      list.innerHTML = '<p class="empty">加载失败:' + S.escapeHtml(err.message) + '</p>'
-    })
-  }
-
-  // ---- 连接流程 ----
-  function connect() {
-    var server = $('conn-server').value.trim().replace(/\/+$/, '')
-    var token = $('conn-token').value.trim()
-    if (server === '' || token === '') {
-      $('conn-status').textContent = '请填写服务器地址和令牌'
-      $('conn-status').className = 'conn-status err'
-      return
-    }
-    state.server = server
-    state.token = token
-    applyWallpaper(server)
-    $('conn-status').textContent = '连接中…'
-    $('conn-status').className = 'conn-status'
-    apiRpc('models.catalog', {}).then(function (catalog) {
-      localStorage.setItem('dsh-server', server)
-      localStorage.setItem('dsh-token', token)
-      $('conn-status').textContent = '已连接 ✓'
-      $('conn-status').className = 'conn-status ok'
-      state.connected = true
-      enterMain(catalog.default)
-    }).catch(function (err) {
-      var message = String(err && err.message ? err.message : err)
-      var hint = /令牌无效/.test(message)
-        ? '令牌无效或远程访问已关闭:请在电脑端「设置 → 远程访问」确认仍处于启用状态,然后重新扫码'
-        : /Failed to fetch|NetworkError|ECONNREFUSED|ERR_CONNECTION/.test(message)
-          ? '无法连接电脑。请确认:手机与电脑在同一 Wi-Fi、电脑远程访问已启用、防火墙放行该端口'
-          : message
-      $('conn-status').textContent = '连接失败:' + hint
-      $('conn-status').className = 'conn-status err'
-    })
-  }
-
-  // ---- 常驻状态条:运行中活动 / 今日 Token(免发指令、免翻设置) ----
-  function refreshStatusStrip() {
-    apiAction('activity.get').then(function (data) {
-      var items = data.items || []
-      var running = items.filter(function (item) { return item.status === 'running' || item.status === 'queued' || item.status === 'waiting' }).length
-      var el = $('ss-running')
-      if (el) {
-        el.textContent = '▶ ' + running
-        el.classList.toggle('ss-active', running > 0)
-      }
-    }).catch(function () { /* 加载失败保留占位 */ })
-    apiAction('usage.get').then(function (data) {
-      var r = data.report
-      var total = r ? (r.tokens.total || 0) : 0
-      var el = $('ss-tokens')
-      if (el) {
-        el.textContent = total > 0 ? '💰 ' + (total >= 1000 ? (total / 1000).toFixed(1) + 'K' : String(total)) : '💰 0'
-        el.classList.toggle('ss-active', total > 0)
-      }
-    }).catch(function () { /* 加载失败保留占位 */ })
-  }
-
-  function enterMain(host) {
-    $('set-server').textContent = state.server
-    $('set-harness').textContent = host ? host.provider + ' / ' + host.model : '已连接'
-    showView('main')
-    setChatStatus('空闲', '')
-    bindScrollStick()
-    connectEvents()
-    loadSidebar()
-    fillWorkspaceSelect().catch(function (err) { S.toast(err.message, 'error') })
-    loadModels().catch(function (err) { S.toast(err.message, 'error') })
-    openSidebar()
-    refreshStatusStrip()
-    if (statusStripTimer !== null) clearInterval(statusStripTimer)
-    statusStripTimer = setInterval(refreshStatusStrip, 10_000)
-  }
-
-  function showView(name) {
-    var map = { connect: 'view-connect', main: 'view-main' }
-    for (var key in map) {
-      $(map[key]).classList.toggle('hidden', key !== name)
-    }
-  }
-
-  function disconnect() {
-    eventsGeneration++
-    if (reconnectTimer !== null) {
-      clearTimeout(reconnectTimer)
-      reconnectTimer = null
-    }
-    if (state.es) state.es.close()
-    state.es = null
-    eventsWasDisconnected = false
-    esDelay = 1000
-    state.connected = false
-    state.sessionId = null
-    closeSidebar()
-    showView('connect')
-  }
-
-  // ---- 初始化 ----
-  function init() {
-    var params = new URLSearchParams(window.location.search)
-    var hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''))
-    var serverParam = params.get('server') || hashParams.get('server')
-    var tokenParam = params.get('token') || hashParams.get('token')
-    // 读取后立即清除地址栏中的配对参数,避免令牌留在浏览器历史/截图。
-    if ((params.has('server') || params.has('token')) || (hashParams.has('server') || hashParams.has('token'))) {
-      history.replaceState(null, '', window.location.pathname)
-    }
-    var savedServer = localStorage.getItem('dsh-server')
-    var savedToken = localStorage.getItem('dsh-token')
-    if (serverParam) $('conn-server').value = serverParam
-    else if (savedServer) $('conn-server').value = savedServer
-    else $('conn-server').value = window.location.origin
-    if (tokenParam) $('conn-token').value = tokenParam
-    else if (savedToken) $('conn-token').value = savedToken
-    applyWallpaper(window.location.origin)
-    $('opt-temp-cache').checked = state.tempCache
-
-    $('btn-connect').addEventListener('click', connect)
-    $('conn-token').addEventListener('keydown', function (e) { if (e.key === 'Enter') connect() })
-
-    if ((serverParam && tokenParam) || (savedServer && savedToken)) connect()
-
-    // 注册离线外壳 Service Worker。仅在「安全上下文」(HTTPS 或 localhost)下成功;
-    // 网关走明文 HTTP 时浏览器拒绝注册,静默跳过(此时 PWA 退化为浏览器标签页使用)。
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(function () { /* 忽略 */ })
-    }
-
-    // 侧边栏
-    $('btn-menu').addEventListener('click', openSidebar)
-    $('btn-empty-new').addEventListener('click', openNewsessSheet)
-    $('btn-new-session').addEventListener('click', openNewsessSheet)
-    $('btn-sidebar-close').addEventListener('click', closeSidebar)
-    $('sidebar-backdrop').addEventListener('click', closeSidebar)
-    $('btn-new-workspace').addEventListener('click', function () {
-      closeSidebar()
-      openNewWsSheet()
-    })
-
-    // 新对话弹层(工作区优先,与 harness Web 一致)
-    $('btn-newsess-close').addEventListener('click', function () { closeSheet($('view-newsess')) })
-    $('btn-newsess-create').addEventListener('click', createFromNewsess)
-    $('btn-newsess-newws').addEventListener('click', function () {
-      closeSheet($('view-newsess'))
-      openNewWsSheet()
-    })
-
-    // 新建工作区弹层
-    $('btn-newws-close').addEventListener('click', function () { closeSheet($('view-newws')) })
-    $('btn-newws-create').addEventListener('click', createNewWorkspace)
-
-    // 聊天
-    $('btn-chat-send').addEventListener('click', function () { sendMessage(selectedSendMode()) })
-    $('btn-chat-steer').addEventListener('click', function () { sendMessage('steer') })
-    $('session-send-mode').addEventListener('change', function () {
-      var select = $('session-send-mode')
-      var steer = select.value === 'steer'
-      $('btn-chat-send').textContent = steer ? '插入发送' : '发送'
-    })
-    $('session-permission').addEventListener('change', function () {
-      var select = $('session-permission')
-      if (select.value !== 'danger-full-access') return
-      if (window.confirm('完全访问会允许新会话读写工作区并跳过审批确认,确定启用吗？')) return
-      select.value = 'workspace-write'
-    })
-    $('btn-wallpaper-upload').addEventListener('click', uploadPhoneWallpaper)
-    $('btn-chat-export').addEventListener('click', exportSession)
-    $('chat-input').addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault()
-        sendMessage('queue')
-      }
-    })
-    $('btn-chat-stop').addEventListener('click', function () {
-      if (state.sessionId !== null) {
-        $('btn-chat-stop').disabled = true
-        apiRpc('session.cancel', { sessionId: state.sessionId }).then(function () {
-          S.toast('已请求停止', 'ok')
-        }).catch(function (err) { S.toast('停止失败:' + err.message, 'error') })
-      }
-    })
-
-    // 任务
-    $('btn-open-task').addEventListener('click', function () {
-      closeSidebar()
-      fillWorkspaceSelect(state.currentWsId).catch(function (err) { S.toast(err.message, 'error') })
-      openSheet($('view-task'))
-    })
-    $('btn-task-close').addEventListener('click', function () { closeSheet($('view-task')) })
-    $('btn-ws-refresh').addEventListener('click', function () {
-      fillWorkspaceSelect().catch(function (err) { S.toast(err.message, 'error') })
-    })
-    $('btn-task-run').addEventListener('click', runTask)
-
-    // 设置
-    $('btn-open-settings').addEventListener('click', function () {
-      closeSidebar()
-      apiRpc('models.catalog', {}).then(function (data) {
-        var names = (data.groups || []).map(function (g) {
-          return (g.name || g.id) + ': ' + g.models.map(function (m) { return m.name || m.id }).join(', ')
-        })
-        $('set-models').textContent = names.join('\n') || '(未配置)'
-      }).catch(function () { $('set-models').textContent = '(未连接)' })
-      loadWallpapers()
-      loadScheduled()
-      loadPresetRoots()
-      loadUsage()
-      loadHealth()
-      loadInteractions()
-      loadWorkbench()
-      loadPwaQueue()
-      loadTaskHistory()
-      loadDiagnostics()
-      openSheet($('view-settings'))
-    })
-    $('btn-settings-close').addEventListener('click', function () { closeSheet($('view-settings')) })
-    $('btn-usage-refresh').addEventListener('click', loadUsage)
-    $('btn-health-refresh').addEventListener('click', loadHealth)
-    $('btn-queue-refresh').addEventListener('click', loadPwaQueue)
-    $('btn-interactions-refresh').addEventListener('click', loadInteractions)
-    $('btn-diagnostics').addEventListener('click', loadDiagnostics)
-    $('btn-chat-model').addEventListener('click', openModelSheet)
-    $('btn-model-close').addEventListener('click', function () { closeSheet($('view-model')) })
-    $('btn-sched-add').addEventListener('click', addScheduled)
-    $('btn-preset-add').addEventListener('click', function () {
-      closeSheet($('view-settings'))
-      openFsBrowser('', 'addRoot')
-    })
-    $('btn-fs-close').addEventListener('click', closeFsBrowser)
-    $('btn-fsp-close').addEventListener('click', function () { closeSheet($('view-fspreview')) })
-    $('opt-temp-cache').addEventListener('change', function () {
-      state.tempCache = $('opt-temp-cache').checked
-      localStorage.setItem('dsh-temp-cache', state.tempCache ? '1' : '0')
-      S.toast(state.tempCache ? '已开启:会话仅缓存本机' : '已关闭本机缓存', 'ok')
-    })
-    $('btn-clear-cache').addEventListener('click', function () {
-      clearAllCache()
-      S.toast('本机会话缓存已清除', 'ok')
-    })
-      $('btn-restart-service').addEventListener('click', function () {
-      if (!state.connected) {
-        S.toast('未连接', 'error')
-        return
-      }
-      if (!window.confirm('重启 Harness 会中断当前服务连接,确定继续吗？')) return
-      fetch(state.server + '/api/action', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + state.token, 'x-dsh-device': state.deviceId, 'x-dsh-device-label': navigator.userAgent.slice(0, 60) },
-        body: JSON.stringify({ action: 'harness.restart' }),
-      }).then(function (res) {
-        return res.json()
-      }).then(function (data) {
-        if (data.ok) S.toast('已请求重启服务', 'ok')
-        else S.toast('重启失败:' + (data.error || 'unknown'), 'error')
-      }).catch(function (err) {
-        S.toast('重启失败:' + err.message, 'error')
-      })
-    })
-    $('btn-add-home').addEventListener('click', function () {
-      S.toast('在浏览器菜单中选择「添加到主屏幕」', 'ok')
-    })
-    $('btn-forget').addEventListener('click', function () {
-      localStorage.removeItem('dsh-server')
-      localStorage.removeItem('dsh-token')
-      $('conn-server').value = ''
-      $('conn-token').value = ''
-      disconnect()
-    })
-    $('btn-disconnect').addEventListener('click', disconnect)
-
-    // 页面隐藏/退出前立即落盘缓存(防抖窗口内的消息不丢)。
-    window.addEventListener('pagehide', flushCacheNow)
-    document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'hidden') flushCacheNow()
-    })
-  }
-
-  init()
+  viewport.addEventListener('resize', resize)
+  resize()
+}
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  void navigator.serviceWorker.register('./sw.js').catch(() => { /* 未信任自签证书时降级为在线页面。 */ })
+}

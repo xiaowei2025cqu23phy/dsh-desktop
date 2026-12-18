@@ -1,13 +1,8 @@
 /**
  * mux 事件中枢:通过当前托管进程的 Remote WebSocket 订阅事件,广播给所有订阅者
- * (屏保窗口、远程手机客户端等)。断线自动重连,订阅者无需感知传输细节。
+ * (机器人、远程网关等)。新接入的手机可以接收仍待处理的原始请求，无需轮询。
  *
- * 除转发外只多做一件事:为**还没有活动行的会话**派生活动记录。活动的另一个写入者是
- * RemoteCommandProcessor.recordTask,只有机器人/队列/webhook 任务会走那里;用户在内嵌
- * harness 页面里直接发起的会话(最常见的用法)一条 activity 都没有,结果是徽标显示
- * `▶ 0` 而 agent 正在干活,桌面端也没有停止入口。事件流里数据是现成的,故在此派生。
- *
- * 收敛规则(状态必须能从「运行中」走到终点,否则徽标永远卡住):
+ * 活动摘要供任务恢复、诊断和网关使用，显式记录仍由 RemoteCommandProcessor 维护。
  * - turn/start、user/message、assistant/chunk、tool/call → running(working)
  * - approval/requested、question/requested → waiting;对应 resolved → running
  * - **turn/end 是唯一的终点信号**:reason.kind='aborted'(取消)→ cancelled,
@@ -38,6 +33,8 @@ export class EventHub {
   private stopMux: (() => void) | null = null
   private subscribers = new Set<MuxSubscriber>()
   private connected = false
+  // 只在当前连接的内存里保留未决请求。会话历史不包含 waterfall 帧。
+  private pending = new Map<string, ServerRequest>()
   /** 会话 → 派生活动行。 */
   private derived = new Map<string, DerivedState>()
   /** 构造时显式注入的配置仓库(缺省时用进程内当前实例)。 */
@@ -45,7 +42,7 @@ export class EventHub {
 
   constructor(private harness: HarnessManager, config?: ConfigStore) {
     this.injected = config ?? null
-    // 上次运行遗留的派生活动不会再有 turn/end 收尾,启动即收摊,避免徽标永远停在「运行中」。
+    // 上次运行遗留的派生活动不会再有 turn/end 收尾,启动即收摊,避免活动一直停在「运行中」。
     this.settleStaleRows()
     this.harness.on('status', this.onStatus)
     this.onStatus(this.harness.status())
@@ -57,7 +54,10 @@ export class EventHub {
   }
 
   /** 订阅会话事件流,返回退订函数。 */
-  subscribe(callback: MuxSubscriber): () => void {
+  subscribe(callback: MuxSubscriber, options?: { replayPending: boolean }): () => void {
+    if (options?.replayPending) {
+      for (const request of this.pending.values()) callback(request)
+    }
     this.subscribers.add(callback)
     return () => {
       this.subscribers.delete(callback)
@@ -77,6 +77,8 @@ export class EventHub {
           frame.method !== 'question/requested' && frame.method !== 'question/resolved') {
         return
       }
+      if (frame.method.endsWith('/requested')) this.pending.set(frame.rpcId, frame)
+      else if (frame.method.endsWith('/resolved')) this.pending.delete(frame.rpcId)
       // 先派生活动再广播:订阅者(含机器人汇报)看到的是同一份状态;派生失败不影响转发。
       try {
         this.deriveActivity(frame)
@@ -100,6 +102,7 @@ export class EventHub {
     this.stopMux?.()
     this.stopMux = null
     this.connected = false
+    this.pending.clear()
     this.derived.clear()
     // 物理连接的短暂中断由 mux 自行恢复。托管进程退出后不会再有 turn/end。
     this.settleStaleRows('托管服务已停止，会话跟踪中断')
@@ -134,12 +137,12 @@ export class EventHub {
     if (payload === null) return
     const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : ''
     if (sessionId === '') return
-    // 子代理会话若在帧里带了来源标记,不单独派生活动,否则并行子代理会把徽标刷成 N。
+    // 子代理会话若在帧里带了来源标记,不单独派生活动。
     // (harness 不保证帧里带这些字段,带了才过滤;它们仍是各自会话,不影响取消。)
     if (payload.origin === 'subagent') return
     if (typeof payload.parentSessionId === 'string' && payload.parentSessionId !== '') return
     if (frame.method !== 'session/event') {
-      // 审批/提问:等待人工处理也是一种「运行中」,否则徽标显示 0 而任务其实卡住了。
+      // 审批和提问在收到回执之前处于等待状态。
       if (frame.method === 'approval/requested') {
         this.patchActivity(sessionId, { status: 'waiting', lastEvent: `等待审批:${str(payload.toolName) || '工具调用'}` })
       } else if (frame.method === 'question/requested') {

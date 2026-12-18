@@ -602,8 +602,7 @@ function makeHarness(log) {
   check('导出-markdown 含消息', exported.markdown.includes('你好') && exported.markdown.includes('嗨!'), true)
   check('导出-条数', exported.count, 2)
   // 用量
-  // 用量报表带 30 秒缓存(为挡住状态栏的 10 秒轮询);本段在同一次运行里连续注入不同
-  // 数据并断言不同结果,必须显式失效,否则第二次读到的是第一次的缓存。
+  // 之前的断言已读过报告，在这里重新取样。
   processor.invalidateUsageReport()
   const usage = await processor.handleText('telegram', '42', '用量', undefined)
   check('用量-今日会话', usage.includes('今日会话:1 个'), true)

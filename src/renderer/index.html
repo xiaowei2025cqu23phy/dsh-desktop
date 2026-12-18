@@ -14,158 +14,27 @@
         <span class="logo-dot"></span>
         <span class="brand-name" title="DeepSeek Harness Desktop">DSH Desktop</span>
       </div>
-      <nav id="main-nav" class="main-nav">
-        <button id="nav-workbench" class="nav-tab active" type="button">🏠 工作台</button>
-        <button id="nav-workspaces" class="nav-tab" type="button">📁 工作区</button>
-        <button id="nav-session" class="nav-tab" type="button">💬 会话</button>
-      </nav>
       <div class="topbar-center">
         <label class="model-label" for="model-select">默认模型</label>
         <select id="model-select" disabled>
           <option value="">连接 harness 后可选</option>
         </select>
-      </div>
-      <div class="topbar-status" id="topbar-status">
-        <span class="ts-chip" id="ts-running" title="正在运行的任务/活动(无需发指令或翻设置)">▶ 0</span>
-        <span class="ts-chip" id="ts-tokens" title="今日 Token 用量">💰 0</span>
-        <span class="ts-chip" id="ts-devices" title="已连接的远程设备">📱 0</span>
+        <button id="btn-configure-model" class="btn" type="button" hidden>配置模型</button>
       </div>
       <div class="topbar-actions">
-        <button id="btn-screensaver" class="btn" title="全屏显示壁纸与时钟">▶ AI 屏保</button>
+        <button id="btn-screensaver" class="btn" title="全屏显示壁纸与时钟">AI 屏保</button>
         <button id="btn-drawer" class="btn btn-primary" aria-haspopup="dialog" title="打开 Harness 设置。按住 Shift 点击可直接打开本地设置抽屉。">设置</button>
       </div>
     </header>
 
     <main id="content">
       <webview id="harness-view" class="harness-view"></webview>
-      <div id="view-workbench" class="workbench hidden">
-        <div id="onboarding" class="onboarding hidden">
-          <div class="ob-head">
-            <span class="ob-title">👋 欢迎使用 DeepSeek Harness Desktop</span>
-            <button id="btn-onboarding-close" class="btn btn-ghost btn-sm">稍后再说</button>
-          </div>
-          <div class="ob-steps">
-            <div class="ob-step">
-              <span class="ob-step-num" id="ob-num-harness">1</span>
-              <div class="ob-step-body">
-                <div class="ob-step-title">启动 harness 服务</div>
-                <div class="ob-step-status" id="ob-harness-status">检测中…</div>
-              </div>
-            </div>
-            <div class="ob-step">
-              <span class="ob-step-num" id="ob-num-model">2</span>
-              <div class="ob-step-body">
-                <div class="ob-step-title">在 Harness 设置中配置模型</div>
-                <div class="ob-step-status" id="ob-model-status">检测中…</div>
-              </div>
-            </div>
-            <div class="ob-step">
-              <span class="ob-step-num" id="ob-num-done">3</span>
-              <div class="ob-step-body">
-                <div class="ob-step-title">开始使用</div>
-                <div class="ob-step-status">harness 就绪、模型已配后即可对话 / 任务 / 远程控制</div>
-              </div>
-            </div>
-          </div>
-          <div class="ob-actions">
-            <button id="btn-ob-goto-model" class="btn btn-primary">去配置模型</button>
-            <button id="btn-ob-done" class="btn">完成引导</button>
-          </div>
-        </div>
-        <div class="wb-overview">
-          <div class="wb-stat"><span class="wb-stat-label">Harness</span><span id="stat-harness" class="wb-stat-value wb-stat-value-sm">未启动</span></div>
-          <div class="wb-stat"><span class="wb-stat-label">待处理</span><span id="stat-interactions" class="wb-stat-value">–</span></div>
-          <div class="wb-stat"><span class="wb-stat-label">运行中活动</span><span id="stat-running" class="wb-stat-value">–</span></div>
-          <div class="wb-stat"><span class="wb-stat-label">今日用量</span><span id="stat-usage" class="wb-stat-value">–</span></div>
-        </div>
-
-        <div class="wb-grid">
-          <section class="panel">
-            <h3>⏳ 待处理中心</h3>
-            <div id="interaction-list" class="help-pre">加载中…</div>
-            <button id="btn-interactions-refresh" class="btn btn-sm">刷新审批/提问</button>
-          </section>
-
-          <section class="panel">
-            <h3>📋 AI 活动中心</h3>
-            <pre id="activity-list" class="help-pre">加载中…</pre>
-            <div class="field-row"><button id="btn-activity-refresh" class="btn btn-sm">刷新活动</button><button id="btn-activity-stop-all" class="btn btn-sm btn-danger">全部停止</button><button id="btn-activity-clear" class="btn btn-sm">清除已结束</button></div>
-          </section>
-
-          <section class="panel">
-            <h3>📥 任务队列</h3>
-            <pre id="queue-list" class="help-pre wb-scroll">加载中…</pre>
-            <div class="field-row"><button id="btn-queue-refresh" class="btn btn-sm">刷新</button><button id="btn-queue-clear" class="btn btn-sm">清除已结束</button></div>
-          </section>
-        </div>
-
-        <div class="wb-grid">
-          <section class="panel">
-            <h3>🩺 工作区健康</h3>
-            <pre id="health-list" class="help-pre wb-scroll health-summary">加载中…</pre>
-            <div class="field-row"><button id="btn-health-refresh" class="btn btn-sm">刷新健康状态</button><button id="btn-health-manage" class="btn btn-sm">🗂️ 管理工作区</button></div>
-          </section>
-
-          <section class="panel">
-            <h3>🧾 任务记录</h3>
-            <pre id="task-history-report" class="help-pre wb-scroll">加载中…</pre>
-            <div class="field-row"><button id="btn-task-history-clear" class="btn btn-sm">清空任务记录</button></div>
-          </section>
-
-          <section class="panel">
-            <h3>💰 用量与费用(今日)</h3>
-            <pre id="usage-report" class="help-pre wb-scroll">加载中…</pre>
-            <button id="btn-usage-refresh" class="btn btn-sm">刷新</button>
-          </section>
-        </div>
-
-        <section class="panel">
-          <h3>🛡️ 审计时间线</h3>
-          <pre id="audit-list" class="help-pre wb-scroll">加载中…</pre>
-          <div class="field-row"><button id="btn-audit-refresh" class="btn btn-sm">刷新</button><button id="btn-audit-export" class="btn btn-sm">导出</button><button id="btn-audit-clear" class="btn btn-sm btn-danger">清空</button></div>
-        </section>
-      </div>
-
-      <div id="view-workspaces" class="workbench hidden">
-        <div class="wb-grid">
-          <section class="panel">
-            <h3>🗂️ 工作区列表</h3>
-            <pre id="workspace-list" class="help-pre">加载中…</pre>
-            <button id="btn-workspace-refresh" class="btn btn-sm">刷新</button>
-          </section>
-
-          <section class="panel">
-            <h3>🔍 工作区详情</h3>
-            <pre id="workspace-detail" class="help-pre">点击左侧工作区查看详情。</pre>
-            <div id="workspace-memory-box" class="hidden">
-              <p class="hint">本地记忆仅保存在本机配置中，不自动发送给模型；勾选启用后才注入该工作区的任务。</p>
-              <label class="check-row"><input id="memory-enabled" type="checkbox" />执行该工作区任务时注入这份记忆</label>
-              <div class="field"><label for="memory-path">工作区路径</label><div class="field-row"><input id="memory-path" type="text" placeholder="D:\\项目路径" /><button id="btn-memory-pick" class="btn btn-sm">📁 选择文件夹</button></div></div>
-              <div class="field"><label for="memory-summary">项目简介</label><textarea id="memory-summary" rows="2"></textarea></div>
-              <div class="field"><label for="memory-conventions">项目约定</label><textarea id="memory-conventions" rows="2"></textarea></div>
-              <div class="field"><label for="memory-commands">常用命令</label><textarea id="memory-commands" rows="2"></textarea></div>
-              <div class="field"><label for="memory-notes">其他笔记</label><textarea id="memory-notes" rows="2"></textarea></div>
-              <div class="field-row">
-                <button id="btn-memory-suggest" class="btn btn-sm">从项目文件生成草稿</button>
-                <button id="btn-memory-load" class="btn">读取</button>
-                <button id="btn-memory-save" class="btn btn-primary">保存</button>
-                <button id="btn-memory-clear" class="btn btn-danger">清空</button>
-              </div>
-              <p id="memory-status" class="hint"></p>
-            </div>
-            <h3 style="margin-top:14px">🧪 工作区变更</h3>
-            <pre id="workspace-changes" class="help-pre wb-scroll">点击「检查变更」查看 Git 状态。</pre>
-            <div class="field-row"><button id="btn-workspace-changes" class="btn btn-sm">检查变更</button><button id="btn-workspace-diff" class="btn btn-sm">查看 diff</button><button id="btn-workspace-open" class="btn btn-sm">📂 打开文件夹</button></div>
-            <h3 style="margin-top:14px">该工作区最近活动</h3>
-            <pre id="workspace-activities" class="help-pre">(无)</pre>
-          </section>
-        </div>
-      </div>
-      <div id="view-error" class="view-error hidden">
+      <div id="view-error" class="view-error" role="status">
         <div class="view-error-box">
-          <h2>harness 不可用</h2>
+          <h2 id="view-title">正在连接 Harness…</h2>
           <p id="view-error-text"></p>
-          <button id="btn-retry" class="btn btn-primary">重试</button>
+          <button id="btn-retry" class="btn btn-primary" hidden>启动服务</button>
+          <button id="btn-service" class="btn">服务设置</button>
         </div>
       </div>
     </main>
@@ -201,7 +70,7 @@
         <div class="field">
           <label for="usage-multiplier">费用倍率(1 = 官方价;中转站可按实际价格调整)</label>
           <input id="usage-multiplier" type="number" step="0.1" min="0.1" placeholder="1" />
-          <p class="hint">官方参考价:输入 ¥2/百万 token、输出 ¥8/百万、缓存命中 ¥0.5/百万(DeepSeek)。今日用量在工作台查看。</p>
+          <p class="hint">官方参考价:输入 ¥2/百万 token、输出 ¥8/百万、缓存命中 ¥0.5/百万(DeepSeek)。</p>
         </div>
         <div class="field-row">
           <label>每日预算 ¥<input id="usage-daily-budget" type="number" step="1" min="0" placeholder="0" /></label>
@@ -252,6 +121,16 @@
           <button id="btn-open-webui" class="btn">打开 Web UI</button>
         </div>
         <p id="main-address" class="hint"></p>
+        <details id="harness-logs">
+          <summary>查看运行日志</summary>
+          <pre id="log-view" class="log-view"></pre>
+          <div class="field-row">
+            <button id="btn-refresh-logs" class="btn">刷新</button>
+            <button id="btn-open-data" class="btn">打开数据目录</button>
+            <button id="btn-export-logs" class="btn">导出桌面日志</button>
+          </div>
+          <p class="hint">上方显示最近 200 行 Harness 输出。服务离线时仍可打开数据目录或导出 desktop.log。</p>
+        </details>
       </section>
 
       <section class="panel" data-drawer-group="maintenance" data-desktop-panel="diagnostics">
@@ -346,11 +225,11 @@
           <div id="remote-addresses" class="hint"></div>
         </div>
         <div class="field">
-          <label for="remote-preset-roots">预设工作区根目录(每行一个;手机端只能在这些目录下新建文件夹工作区并发布任务)</label>
+          <label for="remote-preset-roots">手机新对话可选的预设根目录（每行一个）</label>
           <textarea id="remote-preset-roots" rows="3" placeholder="例如:D:\work&#10;C:\projects"></textarea>
           <div class="field-row">
             <button id="btn-preset-pick" class="btn">📁 用文件资源管理器选择文件夹</button>
-            <span class="hint">多选追加;手机端「设置 → 预设工作区根目录」同样可管理</span>
+            <span class="hint">支持多选，手机端可直接选用这些目录。</span>
           </div>
         </div>
       </section>
@@ -457,6 +336,7 @@
 
       <section class="panel" data-drawer-group="appearance" data-desktop-panel="wallpaper">
         <h3>外观与壁纸</h3>
+        <label class="check-row"><input id="pet-enabled" type="checkbox" />显示桌面小鲸鱼（双击可隐藏）</label>
         <div class="field">
           <label>内置壁纸包(一键应用到三端)</label>
           <div class="we-ratios" id="wallpaper-packs"></div>
@@ -513,15 +393,6 @@
         </div>
       </section>
 
-      <section class="panel" data-drawer-group="maintenance" data-desktop-panel="logs">
-        <h3>服务日志</h3>
-        <pre id="log-view" class="log-view"></pre>
-        <div class="field-row">
-          <button id="btn-open-data" class="btn btn-sm">📂 打开数据目录</button>
-          <button id="btn-export-logs" class="btn btn-sm">导出日志</button>
-        </div>
-        <p class="hint">数据目录里有 <code>config.json</code>、<code>local.db</code>、<code>desktop.log</code> 与壁纸;这两项不依赖 harness,harness 挂掉时仍可用。</p>
-      </section>
     </aside>
   </div>
 
@@ -542,17 +413,6 @@
         <button id="qg-confirm" class="btn btn-primary">我已在平台侧关闭「允许被添加为好友」,启用</button>
         <button id="qg-cancel" class="btn">取消</button>
       </div>
-    </div>
-  </div>
-
-  <!-- 活动详情弹层 -->
-  <div id="activity-detail" class="modal hidden">
-    <div class="modal-box">
-      <div class="we-head">
-        <h3 id="ad-title">活动详情</h3>
-        <button id="ad-close" class="btn btn-ghost">✕</button>
-      </div>
-      <pre id="ad-body" class="help-pre"></pre>
     </div>
   </div>
 
@@ -595,9 +455,8 @@
     </div>
   </div>
 
-  <canvas id="pet-canvas" class="pet-canvas hidden" width="140" height="120" title="桌面宠物(可拖动,双击隐藏/显示)"></canvas>
-  <div id="toast-host"></div>
-  <script src="./shared.js"></script>
+  <canvas id="pet-canvas" class="pet-canvas hidden" width="140" height="120" title="桌面小鲸鱼（可拖动，双击隐藏）"></canvas>
+  <div id="toast-host" role="status"></div>
   <script src="./main.js"></script>
 </body>
 </html>

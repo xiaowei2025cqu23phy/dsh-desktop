@@ -13,7 +13,7 @@ export interface DesktopSettingsDeps {
 
 const PANELS = new Set([
   'wallpaper', 'screensaver', 'notifications', 'usage', 'remote', 'qq', 'telegram',
-  'webhook', 'harness', 'backup', 'diagnostics', 'logs', 'updates',
+  'webhook', 'harness', 'backup', 'diagnostics', 'updates',
 ])
 
 export function attachSettingsBridge(host: WebContents, deps: DesktopSettingsDeps): void {

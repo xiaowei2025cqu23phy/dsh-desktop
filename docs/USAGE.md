@@ -31,14 +31,14 @@ This guide walks you through the desktop client end to end: installation, config
 
 **中文**
 
-1. 打开桌面端，等工作台的 Harness 状态变为「运行中」。启动失败时按住 Shift 点击顶栏「设置」，到「服务 → Harness 服务」检查启动命令，或到「维护 → 服务日志」排查。
-2. 点击首启引导的「去配置模型」，也可以在会话页打开「设置 → 模型」。配置供应商和 API Key 后，在顶栏「默认模型」中选择新会话使用的模型。
+1. 打开桌面端，等待主窗口载入 Harness。启动失败时点击「服务设置」，或按住 Shift 点击顶栏「设置」，进入「服务 → Harness 服务」检查启动命令，展开「查看运行日志」。
+2. 点击顶栏「配置模型」或打开「设置 → 模型」。配置供应商和 API Key 后，在顶栏「默认模型」中选择新会话使用的模型。
 3. 点击顶栏「设置」或在会话页进入「设置 → 桌面端」。屏保、桌面通知和启动时检查更新可直接开关。点击一行打开对应面板，点「返回」或按 Esc 回到原页。下文的桌面专属设置均可从这里进入。
 
 **English**
 
-1. Wait for Harness to start in the workbench. If startup fails, Shift-click **Settings** in the top bar to check the launch command or service logs.
-2. Use the onboarding model button or open **Settings → Models** in the session view. Configure the provider and API key, then select the default model for new sessions in the top bar.
+1. Open the app and wait for Harness to load. If startup fails, Shift-click **Settings** and open **Harness service** to check the command and expand the logs.
+2. Use the model setup button in the top bar or open **Settings → Models**. Configure the provider and API key, then pick a default model for new sessions in the top bar.
 3. Click **Settings** in the top bar or open **Settings → Desktop** in the session view. Toggle the idle screensaver, desktop notifications or startup update checks directly. Click a row for details and return with **Back** or Esc.
 
 ---
@@ -105,29 +105,19 @@ This guide walks you through the desktop client end to end: installation, config
 
 **中文**
 
-1. 「设置 → 桌面端 → 手机访问 (PWA)」→ 勾选「启用」,记下端口(默认 3082)。
-2. 手机与电脑连**同一 WiFi**;手机浏览器扫设置面板中的**二维码**(或访问 `http://<电脑IP>:3082`)。
-3. PWA 自动填入地址与令牌并连接;浏览器菜单「添加到主屏幕」可当 App 使用。
-4. 功能:
-   - **会话**:列表 → 打开 → 历史与实时流式收发消息、停止任务;**顶栏「模型」按钮随时切换当前会话的厂商/模型**;
-   - **任务**:填描述 → 选工作区 → 选模型 → 运行并实时查看;**模型下拉默认选中「⭐ 预设模型」**(即桌面端设置的默认模型,如 `google / gemini-3.6-flash`),想换模型直接选其他项;
-   - **用量与费用**:设置面板「用量与费用」显示今日会话/回合/Token/**费用估算**(按模型分组);费用倍率在桌面端「设置 → 桌面端 → 用量预算」配置(1 = 官方价);
-   - **工作区**:列表、新建(在电脑端配置的**预设根目录**下新建文件夹;不能指定任意路径);每个工作区带「📂」按钮**浏览文件夹**,点文件可**预览文本内容**(≤64KB;仅限工作区/预设根内,越权拒绝);
-   - **设置**:手机端同样可管理多项设置——**预设工作区根目录**(查看/移除/「浏览文件夹添加」,不必只在电脑上配)、手机壁纸、定时任务、重启 Harness 等。
-5. 安全:令牌认证(**有效令牌即访问权**,首次连接即可用,设备自动登记到桌面端「已连接设备」列表)+ RPC 白名单 + 文件浏览白名单(仅工作区/预设根内,越权 403),仅局域网可达;令牌在设置面板可重新生成(旧令牌立即失效)。**拿到令牌就等于拿到这台电脑的控制权**,所以令牌必须保密。桌面端可随时**暂停全部连接**(立即断开已建立的连接)、单个设备暂停/拉黑(拉黑或暂停后凭有效令牌也被拒)、锁屏/休眠自动暂停;默认 2 小时自动到期关闭。
+1. 在「设置 → 桌面端 → 手机访问 (PWA)」启用网关，检查当前地址、端口和有效期。
+2. 手机和电脑连接同一可信 Wi-Fi，使用系统相机扫码。也可用手机浏览器打开面板显示的地址，再粘贴令牌。请保护好配对链接和二维码。
+3. 搜索工作区或会话标题。点击「新对话」可选择现有工作区、预设根目录或默认目录。会话右上角可以导出 Markdown、归档或恢复。
+4. 在输入框左下切换模型。生成中可以继续排队发送、插入指令或停止。审批和问题在当前聊天末尾处理。
+5. 点击连接状态更换渐变主题、切换手机壁纸或清除连接信息。网络恢复后页面会自动重连。离线外壳及配对注意事项见[手机指南](PWA.md)。
 
 **English**
 
-1. **Settings → Desktop → Mobile access (PWA)** → enable access and note the port (default 3082).
-2. Connect the phone to the **same Wi-Fi**; scan the **QR code** in the settings panel (or open `http://<PC-IP>:3082`).
-3. The PWA auto-fills the address and token; "Add to home screen" makes it feel like an app.
-4. Features:
-   - **Sessions**: list → open → history + real-time streaming chat, stop tasks; the **模型 (Model)** button in the top bar switches the current session's provider/model anytime;
-   - **Tasks**: describe → choose workspace → choose model → run and watch live; the model dropdown defaults to "⭐ 预设模型" (the default model set on the desktop, e.g. `google / gemini-3.6-flash`); pick another option to override;
-   - **Usage & cost**: the settings sheet shows today's sessions/turns/tokens/**estimated cost** (grouped by model); the cost multiplier is configured on the desktop (**Settings → Desktop → Usage budgets**, 1 = official price);
-   - **Workspaces**: list, create (new folders under the **preset roots** configured on the PC; arbitrary paths are not allowed); each workspace has a "📂" button to **browse its folder** — tap a file to **preview text content** (≤64KB; workspace/preset-roots only, anything else is denied);
-   - **Settings**: the phone can manage several settings too — **preset workspace roots** (view / remove / "browse to add", no need to configure only on the PC), phone wallpaper, scheduled tasks, restart Harness, etc.
-5. Security: token auth (**a valid token is the access decision** — the first connection just works and the device is registered in the desktop's "connected devices" list) + RPC allowlist + file-browse allowlist (workspaces/preset roots only, 403 otherwise), LAN only; regenerate the token in the settings panel anytime (the old one stops working immediately). **Holding the token means holding control of this PC**, so keep it secret. The desktop can **pause every connection** at once (dropping established connections immediately), pause/blacklist an individual device (a paused or blacklisted device is rejected even with a valid token), auto-pause on lock/sleep; access expires automatically after 2 hours by default.
+1. Enable **Settings → Desktop → Mobile access (PWA)**. Check the gateway address, port and access period.
+2. On the same trusted Wi-Fi, scan the QR code with your phone camera or open the address and paste the token. Keep the QR code and link private.
+3. Search by workspace or title. Choose an existing workspace, preset root or default directory when creating a conversation. Use the session menu to export Markdown, archive or restore.
+4. Pick the model beside the composer. While a reply streams, queue another message, steer the current turn or stop generation. Answer requests directly in the chat.
+5. Tap the connection status to switch themes, toggle wallpaper or forget the connection. The page reconnects automatically after a network interruption.
 
 ---
 
@@ -203,7 +193,7 @@ This guide walks you through the desktop client end to end: installation, config
 
 **中文**
 
-- **找不到桌面端分区时怎么办？** 按住 Shift 点击顶栏「设置」，在「维护 → 服务日志」查看插件加载情况。修复后可在「服务 → Harness 服务」重启。
+- **找不到桌面端分区时怎么办？** 按住 Shift 点击顶栏「设置」，到「服务 → Harness 服务」展开「查看运行日志」。修复后可在同一面板重启。
 - **模型下拉框为什么为空？** 在官方「设置 → 模型」配置供应商和密钥。顶栏只列出已配置的模型。
 - **Q:屏保不自动触发?** A:确认「启用空闲检测」已勾选、空闲分钟数合理;鼠标/键盘活动会重置空闲计时。
 - **Q:手机连不上?** A:确认手机与电脑同一 WiFi、网关已启用、端口未被防火墙拦截;重新扫码。
@@ -219,7 +209,7 @@ This guide walks you through the desktop client end to end: installation, config
 
 **English**
 
-- **Missing the Desktop section?** Shift-click **Settings** on the toolbar. Check the service logs under Maintenance, then restart Harness from the Service tab after fixing the issue.
+- **Missing the Desktop section?** Shift-click **Settings** in the top bar and expand the logs under **Harness service**. Restart the service from the same panel after fixing the problem.
 - **Empty model menu?** Configure a provider and its key in **Settings → Models**. The toolbar lists configured models.
 - **Q: The screensaver does not trigger?** A: Make sure "Idle detection" is enabled and the idle minutes are reasonable; mouse/keyboard activity resets the idle timer.
 - **Q: The phone cannot connect?** A: Verify the phone and PC are on the same Wi-Fi, the gateway is enabled, and the port is not blocked by a firewall; scan the QR code again.
