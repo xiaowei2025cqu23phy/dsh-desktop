@@ -6,7 +6,53 @@
 
 (暂无)
 
-## 修复:PWA 侧栏把同一个工作区裂成两个桶
+## 0.7.0 · 一次性彻底适配 harness 0.3.0-rc.4
+
+**本次固定适配 `@deepseek-ai/dsh@0.3.0-rc.4`,之后不再跟随新版本。**
+
+### 不再刺探端口
+
+- harness 改为 `web --port 0 --no-open`:端口由操作系统分配。**只认本次子进程 stdout 报告的
+  `dsh web: http://127.0.0.1:<port>/?token=<43字符>`** 那一行,地址和登录令牌一起从它取。
+- 删除整套"猜端口"逻辑:`portProbe`、`resolveOccupiedInstance`、adopt/外部实例接管、
+  external 模式、固定端口 3080/3081、`launchToken` 配置。
+- 启动超时:官方 npx 首次安装最长 20 分钟,本地命令 5 分钟;拿到地址后单独限时 60 秒做登录检查。
+- 带令牌的 URL 不再写进状态或诊断报告。
+
+### 协议层重写(0.3.0)
+
+- 统一走斜杠方法 `/api/<namespace>/<method>`,去掉 0.1.x 的 dot/slash 双协议协商。
+- 方法映射:`session/history` → `session/events`;模型目录 → `models/catalog`;
+  设置/凭据 → `settings/*`、`credentials/*`;默认模型写入改走 `settings/replace`;
+  工作区列表取自 `workspace/follow` 的 baseline。
+- 事件流从旧的 `/api/events.mux` 迁到 0.3.0 的 `/api/remote.mux` WebSocket:
+  `session/control` + `session/follow` + `$events` 流,交互应答走 `$events/result`。
+  新增 `src/main/remote-mux.ts`。
+- 删除过时模块:`capabilities.ts`(旧能力探测)、`settings-heal.ts`(预改写 settings.yaml;
+  rc.4 自己会迁移旧配置)、`workspace-registry.ts`。
+- 依赖改动:新增 `ws`(0.3.0 的流式连接需要显式带 Cookie 的 WebSocket)、移除 `js-yaml`。
+- 旧配置自动迁移:删除 `mode` / `port` / `url` / `launchToken` 字段,并把命令统一成固定版本。
+
+### 测试
+
+- 新增 `scripts/harness-contract-test.mjs`:在隔离 `DSH_HOME` 里起真实 0.3.0-rc.4,
+  用本地模拟模型跑通登录、会话列表、历史分页、创建/改名/选模/prompt/取消、事件流、
+  手机网关 SSE 与 `$events/result` 应答、重启后凭据失效与订阅恢复等。
+  用法:`node scripts/harness-contract-test.mjs`(加 `--npx` 走正式 npx 启动路径)。
+- 协议/重连/崩溃/零端口探测回归测试补强。
+
+### 文档
+
+- 新增 `docs/HARNESS-0.3-CONTRACT.md`:启动、登录、RPC、事件流、模型与设置接口的实测契约。
+- README / README.en.md / COMPATIBILITY / THIRD_PARTY_NOTICES 同步更新。
+
+### 注意
+
+- 0.3.0-rc.4 声明 `engines.node: ^24.22.3 || >=26.13.1`;本机 Node 26.8.1 实测可用但低于声明范围。
+- rc.4 会迁移旧 `settings.yaml`(改名为 `settings.yaml.imported` 后导入)。首次用真实数据前请备份 `~/.dsh`。
+
+
+## 0.6.5 · PWA 侧栏工作区分组修复
 
 会话的 `cwd` 与工作区的 `path` 可能分别写成 `C:\x` 与 `C:/x` 两种形式。PWA 的 `groupKey`
 只对 `/^[A-Za-z]:/` 的输入做小写化,而**正斜杠形式不匹配那个正则** —— 于是同一个目录产生
