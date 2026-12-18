@@ -6,7 +6,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import type { AppearanceManager } from './appearance'
-import { previewHarnessConfig, type ConfigStore, type PreviewConfig, type UsageConfig } from './config'
+import { type ConfigStore, type UsageConfig } from './config'
 import type { RemoteGateway } from './gateway'
 import type { HarnessManager } from './harness'
 import type { ModelManager } from './models'
@@ -21,7 +21,6 @@ import type { UpdateChecker } from './updater'
 export interface IpcDeps {
   config: ConfigStore
   harness: HarnessManager
-  preview?: HarnessManager
   models: ModelManager
   screensaver: ScreensaverController
   appearance: AppearanceManager
@@ -40,8 +39,7 @@ export function registerIpc(deps: IpcDeps): void {
   }
   // ---- harness ----
   ipcMain.handle('harness:getStatus', () => deps.harness.status())
-  ipcMain.handle('harness:webUiUrl', (_event, preview: boolean) =>
-    (preview ? deps.preview : deps.harness)?.webUiUrl() ?? null)
+    ipcMain.handle('harness:webUiUrl', () => deps.harness.webUiUrl())
   ipcMain.handle('harness:getConfig', () => deps.config.get().harness)
   ipcMain.handle('harness:setConfig', (_event, patch: object) => {
     const next = deps.config.update('harness', patch)
@@ -56,28 +54,7 @@ export function registerIpc(deps: IpcDeps): void {
     if (url) void shell.openExternal(url)
   })
 
-  // ---- 预览实例(实验版 harness,独立端口) ----
-  ipcMain.handle('preview:getStatus', () => deps.preview?.status() ?? null)
-  ipcMain.handle('preview:getConfig', () => deps.config.get().preview)
-  ipcMain.handle('preview:setConfig', async (_event, patch: object) => {
-    const next = deps.config.update('preview', patch) as PreviewConfig
-    const manager = deps.preview
-    if (manager === undefined) return null
-    manager.updateConfig(previewHarnessConfig(next))
-    if (next.enabled) await manager.start()
-    else await manager.stop()
-    return manager.status()
-  })
-  ipcMain.handle('preview:start', () => deps.preview?.start(true))
-  ipcMain.handle('preview:stop', () => deps.preview?.stop())
-  ipcMain.handle('preview:restart', () => deps.preview?.restart())
-  ipcMain.handle('preview:getLogs', () => deps.preview?.logs.slice(-200) ?? [])
-  ipcMain.handle('preview:openWebUi', () => {
-    const url = deps.preview?.webUiUrl()
-    if (url) void shell.openExternal(url)
-  })
-
-  // ---- models ----
+    // ---- models ----
   const readModels = async () => {
     const [providers, models] = await Promise.all([
       deps.models.providers(),

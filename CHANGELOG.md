@@ -6,6 +6,19 @@
 
 (暂无)
 
+## 0.7.1 · 移除「预览实例 / 本地构建切换」
+
+0.7.0 还保留着 0.6.x 时代的「实验预览实例」(顶栏 🧪 按钮 → 第二套 harness,独立 DSH_HOME/端口,
+用来跑本地构建的 fork)。固定适配 0.3.0-rc.4 后它已无必要,本版整套删除:
+
+- 删除 `previewHarness`(第二个 HarnessManager)、`preview` 配置段、`previewHarnessConfig` /
+  `PreviewConfig` 类型;老配置里的 `preview` 段会在启动时自动清掉
+- 删除 `preview:*` 全部 IPC 通道、preload 的 `preview` API、renderer 的 `viewSource` /
+  `previewStatus` 与 🧪 按钮、设置里的「实验预览实例」面板
+- 命令模板去掉「本机仓库(选 run-local.cmd)」的本地构建选项,只保留「官方 0.3.0-rc.4 (npx)」与「自定义」
+- 现在只托管**一个** harness 实例:系统分配端口,从它自己的启动输出取地址与令牌
+
+
 ## 0.7.0 · 一次性彻底适配 harness 0.3.0-rc.4
 
 **本次固定适配 `@deepseek-ai/dsh@0.3.0-rc.4`,之后不再跟随新版本。**

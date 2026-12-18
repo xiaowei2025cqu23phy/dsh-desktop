@@ -31,7 +31,6 @@
         <span class="ts-chip" id="ts-devices" title="已连接的远程设备">📱 0</span>
       </div>
       <div class="topbar-actions">
-        <button id="btn-preview" class="btn" title="查看实验预览实例(独立端口,改动 UI 前先在这里验证)">🧪 预览</button>
         <button id="btn-screensaver" class="btn" title="启动 AI 屏保(全屏显示 agent 实时工作画面)">▶ AI 屏保</button>
         <button id="btn-drawer" class="btn btn-primary">设置</button>
       </div>
@@ -232,13 +231,12 @@
       <div class="drawer-group">🔌 服务与通道</div>
       <section class="panel" data-drawer-group="service">
         <h3>Harness 服务</h3>
-        <p class="hint">桌面端托管启动，系统自动分配端口。主实例与预览实例分别登录。</p>
+        <p class="hint">桌面端托管启动，系统自动分配端口。</p>
         <div class="field">
           <label for="cfg-command-preset">命令模板(选择后自动填入下方)</label>
           <select id="cfg-command-preset">
             <option value="">自定义</option>
             <option value="official">官方 0.3.0-rc.4 (npx)</option>
-            <option value="local">本机仓库(选 run-local.cmd)…</option>
           </select>
           <input id="cfg-command" type="text" />
         </div>
@@ -256,38 +254,6 @@
           <button id="btn-open-webui" class="btn">打开 Web UI</button>
         </div>
         <p id="main-address" class="hint"></p>
-      </section>
-
-      <section class="panel" data-drawer-group="service">
-        <h3>🧪 实验预览实例</h3>
-        <p id="preview-address" class="hint"></p>
-        <div class="field">
-          <label for="pv-enabled"><input id="pv-enabled" type="checkbox" /> 启用(独立端口/独立 DSH_HOME,不动主实例)</label>
-        </div>
-        <div class="field">
-          <label for="pv-command-preset">命令模板(选择后自动填入下方)</label>
-          <select id="pv-command-preset">
-            <option value="">自定义</option>
-            <option value="official">官方 0.3.0-rc.4 (npx)</option>
-            <option value="local">本机仓库(选 run-local.cmd)…</option>
-          </select>
-          <input id="pv-command" type="text" />
-        </div>
-        <div class="field">
-          <label for="pv-dshhome">DSH_HOME(预览会话目录,建议独立)</label>
-          <input id="pv-dshhome" type="text" placeholder="默认 ~/.dsh-preview" />
-        </div>
-        <div class="field">
-          <label for="pv-cwd">工作目录(预览 agent 产物落点)</label>
-          <input id="pv-cwd" type="text" placeholder="默认 ~/dsh-preview-workspace" />
-        </div>
-        <div class="field-row">
-          <button id="pv-panel-status" class="btn btn-sm" disabled>未启动</button>
-          <button id="pv-start" class="btn btn-sm">启动</button>
-          <button id="pv-stop" class="btn btn-sm">停止</button>
-          <button id="pv-open" class="btn btn-sm">浏览器打开</button>
-          <button id="pv-save" class="btn btn-sm btn-primary">保存</button>
-        </div>
       </section>
 
       <section class="panel" data-drawer-group="maintenance">

@@ -10,7 +10,7 @@ import { app, BrowserWindow, dialog, powerMonitor, shell } from 'electron'
 import { createWriteStream, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { AppearanceManager } from './appearance'
-import { ConfigStore, previewHarnessConfig } from './config'
+import { ConfigStore } from './config'
 import { EventHub } from './event-hub'
 import { RemoteGateway } from './gateway'
 import { HarnessManager } from './harness'
@@ -184,7 +184,6 @@ if (!gotLock) {
   let tray: AppTray | null = null
   let screensaver: ScreensaverController
   let harness: HarnessManager
-  let previewHarness: HarnessManager
   let quitting = false
   app.on('second-instance', (_event, argv) => {
     console.log('[main] second-instance argv:', JSON.stringify(argv))
@@ -206,9 +205,6 @@ if (!gotLock) {
     const config = new ConfigStore()
     // rc.4 自行迁移旧设置。桌面端只通过 settings 和 credentials RPC 修改配置。
     harness = new HarnessManager(config.get().harness)
-    // 预览实例(实验版 harness):独立端口/DSH_HOME,改动 UI 或引擎时先预览再切主实例。
-    previewHarness = new HarnessManager(previewHarnessConfig(config.get().preview))
-    if (config.get().preview.enabled) void previewHarness.start()
     const models = new ModelManager(() => harness.client())
     screensaver = new ScreensaverController(config)
     const appearance = new AppearanceManager(config)
@@ -266,7 +262,7 @@ if (!gotLock) {
     qqBot = new QQBotAdapter(config, commands)
     telegramBot = new TelegramBotAdapter(config, commands)
     const updater = new UpdateChecker()
-    registerIpc({ config, harness, preview: previewHarness, models, screensaver, appearance, gateway, qqBot, telegramBot, updater, commands,
+    registerIpc({ config, harness, models, screensaver, appearance, gateway, qqBot, telegramBot, updater, commands,
       diagnostics: () => collectDiagnostics({ config, harness, gateway, qqBot, telegramBot }) })
 
     const screensaverOnly = isScreensaverLaunch()
@@ -282,7 +278,6 @@ if (!gotLock) {
         tray?.dispose()
         await Promise.all([
           screensaverOnly || config.get().harness.stopOnQuit ? harness.stop() : undefined,
-          config.get().preview.stopOnQuit ? previewHarness.stop() : undefined,
         ])
         events.dispose()
         await qqBot?.stop()

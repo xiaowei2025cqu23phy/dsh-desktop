@@ -26,31 +26,6 @@ export interface HarnessConfig {
   cwd: string | null
 }
 
-/** 预览实例(实验版 harness):与主实例并存,独立端口/DSH_HOME,webview 可切换查看。 */
-export interface PreviewConfig {
-  /** 启用预览实例(启动时自动拉起)。 */
-  enabled: boolean
-  command: string
-  /** 独立 DSH_HOME(建议与主实例分开,会话互不污染)。 */
-  dshHome: string | null
-  /** 预览实例工作目录(agent 产物落点)。 */
-  cwd: string | null
-  restartOnCrash: boolean
-  stopOnQuit: boolean
-}
-
-/** 从预览配置派生 HarnessManager 需要的配置。 */
-export function previewHarnessConfig(p: PreviewConfig): HarnessConfig {
-  return {
-    command: p.command,
-    autoStart: p.enabled,
-    restartOnCrash: p.restartOnCrash,
-    stopOnQuit: p.stopOnQuit,
-    dshHome: p.dshHome,
-    cwd: p.cwd,
-  }
-}
-
 export interface ScreensaverConfig {
   /** 空闲检测开启。 */
   enabled: boolean
@@ -262,7 +237,6 @@ export interface TaskQueueEntry {
 
 export interface AppConfig {
   harness: HarnessConfig
-  preview: PreviewConfig
   screensaver: ScreensaverConfig
   appearance: AppearanceConfig
   remote: RemoteConfig
@@ -322,14 +296,6 @@ const DEFAULTS: AppConfig = {
     dshHome: null,
     // 默认工作目录:独立目录,避免 agent 把产物写进应用安装目录或主目录。
     cwd: join(homedir(), 'dsh-workspace'),
-  },
-  preview: {
-    enabled: false,
-    command: HARNESS_COMMAND,
-    dshHome: join(homedir(), '.dsh-preview'),
-    cwd: join(homedir(), 'dsh-preview-workspace'),
-    restartOnCrash: true,
-    stopOnQuit: true,
   },
   screensaver: {
     enabled: false,
@@ -542,15 +508,14 @@ export class ConfigStore {
 
   /** 老配置、备份恢复和导入使用同一迁移路径，不再持久化外部地址或令牌。 */
   private migrateHarnessConfig(): void {
-    for (const section of ['harness', 'preview'] as const) {
-      if (typeof this.config[section] !== 'object' || this.config[section] === null || Array.isArray(this.config[section])) {
-        if (section === 'harness') this.config.harness = structuredClone(DEFAULTS.harness)
-        else this.config.preview = structuredClone(DEFAULTS.preview)
-      }
-      const config = this.config[section]
-      for (const key of ['mode', 'port', 'url', 'launchToken']) Reflect.deleteProperty(config, key)
-      config.command = managedCommand(typeof config.command === 'string' ? config.command : HARNESS_COMMAND)
+    // 0.7.1 起移除了「预览实例」(本地构建切换),清掉老配置里的残留。
+    Reflect.deleteProperty(this.config as unknown as Record<string, unknown>, 'preview')
+    if (typeof this.config.harness !== 'object' || this.config.harness === null || Array.isArray(this.config.harness)) {
+      this.config.harness = structuredClone(DEFAULTS.harness)
     }
+    const config = this.config.harness
+    for (const key of ['mode', 'port', 'url', 'launchToken']) Reflect.deleteProperty(config, key)
+    config.command = managedCommand(typeof config.command === 'string' ? config.command : HARNESS_COMMAND)
   }
 
   private merge<T>(base: T, patch: Partial<T>): T {
@@ -708,7 +673,7 @@ export class ConfigStore {
     } else {
       this.config[section] = this.merge(this.config[section], patch)
     }
-    if (section === 'harness' || section === 'preview') this.migrateHarnessConfig()
+    if (section === 'harness') this.migrateHarnessConfig()
     this.save()
     return this.config[section]
   }

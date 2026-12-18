@@ -42,9 +42,6 @@ const STATE_LABEL: Record<string, string> = {
 let viewInstance = ''
 let modelsInstance = ''
 let modelsRetryAt = 0
-/** 当前查看的实例:stable = 主实例(默认),preview = 实验预览实例。 */
-let viewSource: 'stable' | 'preview' = 'stable'
-let previewStatus: HarnessStatus | null = null
 let drawerOpen = false
 let logsTimer: ReturnType<typeof setInterval> | null = null
 let webviewWallpaperKey: string | null = null
@@ -55,14 +52,13 @@ let webviewFailStreak = 0
 function scheduleWebviewRetry(): void {
   if (!viewInstance || webviewReloadTimer !== null || webviewFailStreak >= 12) return
   const key = viewInstance
-  const source = viewSource
   webviewReloadTimer = setTimeout(() => {
     webviewReloadTimer = null
-    if (key !== viewInstance || source !== viewSource) return
+    if (key !== viewInstance) return
     webviewFailStreak += 1
-    void API.harness.webUiUrl(source === 'preview').then((url) => {
+    void API.harness.webUiUrl().then((url) => {
       const view = harnessView()
-      if (key === viewInstance && source === viewSource && url && view.src === url) return view.loadURL(url)
+      if (key === viewInstance && url && view.src === url) return view.loadURL(url)
     }).catch(() => {})
   }, 2000)
 }
@@ -159,15 +155,7 @@ async function refreshStatus(): Promise<void> {
   } catch {
     return
   }
-  // 预览实例状态(顶栏按钮角标 + 设置面板状态)。
-  try {
-    previewStatus = await API.preview.getStatus()
-  } catch {
-    previewStatus = null
-  }
-  refreshPreviewChip()
   $id('main-address').textContent = status.baseUrl
-  $id('preview-address').textContent = previewStatus?.baseUrl ?? ''
   // 桌面宠物:连接/运行状态驱动动画节奏。
   petBusy = status.state === 'running'
   // 工作台概览:Harness 状态卡(顶栏已精简)。
@@ -178,8 +166,7 @@ async function refreshStatus(): Promise<void> {
       : status.state === 'error' ? ' stat-err'
         : status.state === 'idle' || status.state === 'stopped' ? ' stat-dim' : ' stat-warn')
   const view = harnessView()
-  const source = viewSource
-  const active = source === 'preview' ? previewStatus : status
+  const active = status
   const modelSelect = select('model-select')
   const instance = status.state === 'running' ? [status.pid, status.baseUrl].join('|') : ''
   if (!instance) {
@@ -192,10 +179,10 @@ async function refreshStatus(): Promise<void> {
   }
 
   if (active?.state === 'running' && active.baseUrl) {
-    const key = [source, active.pid, active.baseUrl].join('|')
+    const key = [active.pid, active.baseUrl].join('|')
     if (key !== viewInstance) {
-      const url = await API.harness.webUiUrl(source === 'preview').catch(() => null)
-      if (!url || source !== viewSource || new URL(url).origin !== active.baseUrl) return
+      const url = await API.harness.webUiUrl().catch(() => null)
+      if (!url || new URL(url).origin !== active.baseUrl) return
       viewInstance = key
       if (webviewReloadTimer !== null) clearTimeout(webviewReloadTimer)
       webviewReloadTimer = null
@@ -800,7 +787,7 @@ async function loadWorkbench(): Promise<void> {
 
 function applyDrawerGroup(group: string): void {
   const panels = Array.from(document.querySelectorAll<HTMLElement>('#drawer > .panel'))
-  // 用 data-drawer-group 分组,不再匹配 <h3> 界面文案(否则「实验预览实例」等面板始终不可达)。
+  // 用 data-drawer-group 分组,不再匹配 <h3> 界面文案(否则改个标题面板就找不到了)。
   panels.forEach((panel) => {
     panel.classList.toggle('drawer-panel-hidden', panel.dataset.drawerGroup !== group)
   })
@@ -817,7 +804,7 @@ function bindDrawerNavigation(): void {
 async function openDrawer(): Promise<void> {
   drawerOpen = true
   $id('drawer').classList.remove('hidden')
-  await Promise.all([loadHarnessConfig(), loadPreviewConfig(), loadScreensaverConfig(), loadRegistered(), loadAppearance(),
+  await Promise.all([loadHarnessConfig(), loadScreensaverConfig(), loadRegistered(), loadAppearance(),
     loadWallpaperPacks(), loadCustomProviders(), loadRemoteConfig(), loadQQConfig(), loadTelegramConfig(), loadUsageConfig(), loadNotificationConfig(), refreshWebhookEndpoint(),
     loadUpdateInfo(), refreshLogs()])
   if (logsTimer === null) {
@@ -842,40 +829,6 @@ async function loadHarnessConfig(): Promise<void> {
   }
 }
 
-/** 顶栏预览按钮角标 + 设置面板状态按钮。 */
-function refreshPreviewChip(): void {
-  const btn = $id('btn-preview')
-  const state = previewStatus?.state ?? 'idle'
-  const tag = '预览'
-  const label = state === 'running'
-    ? `🧪 ${tag}·运行中`
-    : state === 'error'
-      ? `🧪 ${tag}·错误`
-      : `🧪 ${tag}`
-  btn.textContent = viewSource === 'preview' ? `{ } ${label}` : label
-  btn.title = '切换实验预览实例（独立地址和 DSH_HOME）'
-  btn.classList.toggle('preview-active', viewSource === 'preview')
-  btn.classList.toggle('stat-ok', state === 'running')
-  btn.classList.toggle('stat-err', state === 'error')
-  const pv = $id('pv-panel-status')
-  if (pv !== null) {
-    pv.textContent = STATE_LABEL[state] ?? state ?? '未启动'
-    ;(pv as HTMLButtonElement).disabled = true
-  }
-}
-
-/** 切换 webview 查看主实例/预览实例。 */
-function togglePreviewView(): void {
-  if (viewSource === 'stable' && previewStatus?.state !== 'running') {
-    S.toast('预览实例未运行,请在设置 → 实验预览实例里启动', 'error')
-    return
-  }
-  viewSource = viewSource === 'stable' ? 'preview' : 'stable'
-  void refreshStatus()
-  refreshPreviewChip()
-  S.toast(viewSource === 'preview' ? '已切换到实验预览实例' : '已切回主实例', 'ok')
-}
-
 const OFFICIAL_HARNESS_CMD = 'npx --yes @deepseek-ai/dsh@0.3.0-rc.4 web --port 0 --no-open'
 
 /** 命令模板选择:锁定的官方版本 / 本机仓库,选中即填入命令框;手动输入时回到「自定义」。 */
@@ -887,54 +840,11 @@ function initCommandTemplate(selectId: string, inputId: string): void {
     if (value === '') return
     if (value === 'official') {
       commandInput.value = OFFICIAL_HARNESS_CMD
-    } else if (value === 'local') {
-      void API.dialog.pickFile().then((file) => {
-        if (file === null) { templateSelect.value = ''; return }
-        commandInput.value = `${/\.[cm]?js$/i.test(file) ? 'node ' : ''}"${file}" web --port 0 --no-open`
-        // 与手动修改命令一样触发保存。
-        commandInput.dispatchEvent(new Event('change', { bubbles: true }))
-      })
-      return
     }
     // 与手动修改命令一样触发保存。
     commandInput.dispatchEvent(new Event('change', { bubbles: true }))
   })
   commandInput.addEventListener('input', () => { if (templateSelect.value !== '') templateSelect.value = '' })
-}
-
-async function loadPreviewConfig(): Promise<void> {
-  try {
-    const config = await API.preview.getConfig() as {
-      enabled: boolean; command: string; dshHome: string | null; cwd: string | null
-    }
-    const enabled = $id('pv-enabled') as HTMLInputElement
-    enabled.checked = config.enabled
-    input('pv-command').value = config.command
-    input('pv-dshhome').value = config.dshHome ?? ''
-    input('pv-cwd').value = config.cwd ?? ''
-  } catch (error) {
-    S.toast(`读取预览配置失败:${String(error)}`, 'error')
-  }
-  refreshPreviewChip()
-}
-
-async function savePreviewConfig(): Promise<boolean> {
-  try {
-    const enabled = $id('pv-enabled') as HTMLInputElement
-    const patch = {
-      enabled: enabled.checked,
-      command: input('pv-command').value.trim(),
-      dshHome: input('pv-dshhome').value.trim() || null,
-      cwd: input('pv-cwd').value.trim() || null,
-    }
-    await API.preview.setConfig(patch)
-    S.toast('预览配置已保存', 'ok')
-    void refreshStatus()
-    return true
-  } catch (error) {
-    S.toast(`保存失败:${String(error)}`, 'error')
-    return false
-  }
 }
 
 async function saveHarnessConfig(): Promise<void> {
@@ -2107,29 +2017,6 @@ function bindTopBar(): void {
   $id('btn-drawer').addEventListener('click', () => void openDrawer())
   $id('btn-drawer-close').addEventListener('click', closeDrawer)
   bindDrawerNavigation()
-  $id('btn-preview').addEventListener('click', () => togglePreviewView())
-  $id('pv-start').addEventListener('click', async () => {
-    try {
-      if (!await savePreviewConfig()) return
-      await API.preview.start()
-      S.toast('预览实例启动请求已发出', 'ok')
-      void refreshStatus()
-    } catch (error) {
-      S.toast(`启动失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-    }
-  })
-  $id('pv-stop').addEventListener('click', async () => {
-    try {
-      await API.preview.stop()
-      if (viewSource === 'preview') togglePreviewView()
-      S.toast('预览实例已停止', 'ok')
-      void refreshStatus()
-    } catch (error) {
-      S.toast(`停止失败:${error instanceof Error ? error.message : String(error)}`, 'error')
-    }
-  })
-  $id('pv-open').addEventListener('click', () => { void API.preview.openWebUi() })
-  $id('pv-save').addEventListener('click', () => void savePreviewConfig())
   $id('nav-workbench').addEventListener('click', () => switchView('workbench'))
   $id('nav-workspaces').addEventListener('click', () => switchView('workspaces'))
   $id('nav-session').addEventListener('click', () => switchView('session'))
@@ -2690,7 +2577,6 @@ function bindHarnessConfig(): void {
 
   // 命令模板:锁定的官方版本 / 本机仓库,填入命令框。
   initCommandTemplate('cfg-command-preset', 'cfg-command')
-  initCommandTemplate('pv-command-preset', 'pv-command')
 
   // Provider 向导
   const presetSelect = select('gw-preset')

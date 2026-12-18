@@ -8,23 +8,13 @@ import { contextBridge, ipcRenderer } from 'electron'
 const api = {
   harness: {
     getStatus: () => ipcRenderer.invoke('harness:getStatus'),
-    webUiUrl: (preview: boolean) => ipcRenderer.invoke('harness:webUiUrl', preview),
+    webUiUrl: () => ipcRenderer.invoke('harness:webUiUrl'),
     getConfig: () => ipcRenderer.invoke('harness:getConfig'),
     setConfig: (patch: object) => ipcRenderer.invoke('harness:setConfig', patch),
     restart: () => ipcRenderer.invoke('harness:restart'),
     stop: () => ipcRenderer.invoke('harness:stop'),
     getLogs: () => ipcRenderer.invoke('harness:getLogs'),
     openWebUi: () => ipcRenderer.invoke('harness:openWebUi'),
-  },
-  preview: {
-    getStatus: () => ipcRenderer.invoke('preview:getStatus'),
-    getConfig: () => ipcRenderer.invoke('preview:getConfig'),
-    setConfig: (patch: object) => ipcRenderer.invoke('preview:setConfig', patch),
-    start: () => ipcRenderer.invoke('preview:start'),
-    stop: () => ipcRenderer.invoke('preview:stop'),
-    restart: () => ipcRenderer.invoke('preview:restart'),
-    getLogs: () => ipcRenderer.invoke('preview:getLogs'),
-    openWebUi: () => ipcRenderer.invoke('preview:openWebUi'),
   },
   models: {
     list: () => ipcRenderer.invoke('models:list'),
