@@ -203,13 +203,13 @@ The client exchanges the login token for a cookie used for `POST /api/<ns>/<meth
 
 ## License
 
-A [custom license](LICENSE) covers the original code in this project.
+The [custom license](LICENSE) lets you freely use, copy, modify, merge, publish and distribute the project’s original code for non-commercial purposes. The [English translation](LICENSE.en.md) is for reference only. In case of conflict, the Chinese original prevails.
 
-- **No commercial use.** The default terms prohibit commercial use of derivative works. The license lists exceptions for DeepSeek AI, the author, relevant project contributors and parties with the author’s express written permission.
-- **Source publication required.** If you create a derivative work, publish the modified source through an equally accessible public channel and keep the same license terms.
-- **Broader permissions.** The author may grant different terms, including commercial use, to specific individuals or organizations. Only the scope explicitly authorized in writing applies.
+- **Commercial use.** The default terms prohibit commercial use of the software and derivative works. Section 4 allows commercial use by DeepSeek AI, the author and contributors to relevant projects, including this project and related upstream projects. Others need the author’s express written permission for commercial use.
+- **Source publication required.** If you create a derivative work, keep it under the same license and publish the modified source code through a public channel that makes it as accessible as the original source.
+- **Broader permissions.** The author may grant more permissive terms, including commercial use, to specific individuals or organizations. Only the scope expressly authorized in writing applies.
 
-Redistributions must retain the full license, copyright notice and the third-party notices below. Third-party components retain their own licenses. Release packages include `LICENSE` and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) under `resources/`.
+When redistributing the software or a derivative work, retain the full license, the copyright notice and the copyright and license notices for the projects listed in [Credits](#credits). Third-party components retain their own licenses. Release packages include `LICENSE` and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) under `resources/`.
 
 ## Credits
 
