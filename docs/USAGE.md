@@ -12,17 +12,17 @@ This guide walks you through the desktop client end to end: installation, config
 **中文**
 
 - **安装版(推荐)**:下载 `DeepSeek-Harness-Desktop-Setup-*.exe`,双击安装(可选安装目录),安装完成后自动创建开始菜单与桌面快捷方式。
-- **便携版**:下载 `DeepSeek.Harness.Desktop-*.win.zip`,解压后直接运行 `DeepSeek Harness Desktop.exe`。
-- **源码版**:`git clone` 后执行 `npm install && npm start`(需要 **Node.js ≥ 22.13**,建议 24 LTS)。
-- 打包版自带 Electron 运行时,不需要单独装 Node;系统 Node 只在源码构建,以及用 `npx` 托管拉起 harness 时用到。
+- 使用**免安装版**时，下载 `DeepSeek.Harness.Desktop-*-win.zip`，完整解压后运行 `DeepSeek Harness Desktop.exe`。
+- 要**从源码启动**，克隆仓库后依次执行 `npm install` 和 `npm start`。
+- 打包版自带 Electron。所有版本默认通过系统的 `npx` 启动 Harness，请先安装符合 `^24.22.3 || >=26.13.1` 的 Node.js。
 - 桌面端自动启动固定版本 `@deepseek-ai/dsh@0.3.0-rc.4`，只连接本次托管进程报告的本机地址和动态端口。桌面端设置插件随应用加载。
 
 **English**
 
 - **Installer (recommended)**: download `DeepSeek-Harness-Desktop-Setup-*.exe` and double-click (optional install directory); Start Menu and desktop shortcuts are created automatically.
-- **Portable**: download `DeepSeek.Harness.Desktop-*.win.zip`, extract, and run `DeepSeek Harness Desktop.exe`.
-- **From source**: `git clone`, then `npm install && npm start` (requires **Node.js ≥ 22.13**, 24 LTS recommended).
-- Packaged builds bundle the Electron runtime and need no separate Node install; a system Node is used only for source builds and for hosting the harness via `npx`.
+- For the **ZIP** package, extract `DeepSeek.Harness.Desktop-*-win.zip` and run `DeepSeek Harness Desktop.exe`.
+- To **run from source**, clone the repository, then run `npm install` and `npm start`.
+- Packaged builds include Electron. All builds use the system’s `npx` to start Harness by default. Install Node.js in the range `^24.22.3 || >=26.13.1`.
 - The app launches `@deepseek-ai/dsh@0.3.0-rc.4` with the bundled desktop settings plugin. It connects only to the loopback address and dynamic port announced by its own process.
 
 ---
@@ -61,21 +61,17 @@ This guide walks you through the desktop client end to end: installation, config
 
 **中文**
 
-1. 「设置 → 桌面端 → 屏保」→ 勾选「启用空闲检测」,设置空闲分钟数(默认 5)。
-2. 「自动启动 agent 任务」默认**关闭**——空闲只显示环境画面(时钟/状态),不消耗资源;勾选后填写任务提示词与工作目录,进入屏保时自动创建会话执行。
-3. 「任务超时(分钟)」默认 10:超时未完成自动停止,防止失控循环烧 CPU。
-4. 点击顶栏「▶ AI 屏保」可立即全屏预览;**点击、按键、滚轮、触摸立即退出**(鼠标移动不退出,避免抖动闪退)。
-5. 退出后任务默认后台继续;下次进入「继续上次任务」。
-6. 「注册为系统屏保」:Windows 锁屏/超时机制会用 `/s` 拉起应用直接进入全屏(注册前自动备份原设置,取消时恢复)。
+1. 在「设置 → 桌面端 → 屏保」勾选「启用空闲检测」，设置等待时间（默认 5 分钟）。
+2. 点击顶栏「AI 屏保」可立即全屏显示壁纸和时钟。屏保不会启动任务或调用模型。
+3. 点击、按键、滚轮或触摸均可退出。移动鼠标不会退出。
+4. 可选「注册为系统屏保」。应用会备份 Windows 原有的屏保设置，取消注册时恢复。
 
 **English**
 
-1. **Settings → Desktop → Screensaver** → enable "Idle detection" and set the idle minutes (default 5).
-2. "Auto-start agent task" is **off by default** — idle shows only an ambient screen (clock/status) with zero resource use; when enabled, fill in the task prompt and working directory, and a session is auto-created on entry.
-3. "Task timeout (minutes)" defaults to 10: tasks stop automatically when overdue, preventing runaway loops from burning CPU.
-4. Click the top-bar "▶ AI Screensaver" for an instant fullscreen preview; **click, key, wheel, or touch exits immediately** (mouse movement does not, to avoid jitter flash-exits).
-5. After exit the task keeps running in the background by default; the next entry resumes the last task.
-6. "Register as system screensaver": Windows lock/timeout launches the app with `/s` straight into fullscreen (original settings are backed up before registering and restored on unregister).
+1. In **Settings → Desktop → Screensaver**, enable idle detection and set a delay (five minutes by default).
+2. Click **AI 屏保** in the top bar to display a full-screen wallpaper and clock immediately. The screensaver never starts a task or calls a model.
+3. Click, press a key, scroll or tap to exit. Moving the mouse leaves the screensaver on.
+4. Optionally register it as your Windows screensaver. The app saves your previous settings and restores them when you unregister it.
 
 ---
 
@@ -85,7 +81,7 @@ This guide walks you through the desktop client end to end: installation, config
 
 「设置 → 桌面端 → 外观与壁纸」可分别设置**主窗口、手机端和屏保壁纸**。
 
-1. 点击对应「选择图片…」,在裁剪编辑器里拖动选区、调整比例(14:9 等)与布设位置,预览实时更新。
+1. 点击「选择图片…」，在裁剪编辑器里拖动选区、调整比例（如 16:9）和显示位置，预览会实时更新。
 2. 拖动「遮罩」滑杆(0.1~0.9)控制暗化程度,保证文字可读。
 3. 保存后立即生效;主窗口壁纸会穿透到内嵌 Web UI 背景(对话页透出壁纸)。
 4. 图片复制到 `%APPDATA%/DeepSeek Harness Desktop/wallpapers`,原图删除不影响。
@@ -94,7 +90,7 @@ This guide walks you through the desktop client end to end: installation, config
 
 **Settings → Desktop → Appearance and wallpaper** lets you set **main-window / phone / screensaver wallpapers** separately.
 
-1. Click "Choose image…"; in the crop editor drag the selection, adjust the ratio (14:9, etc.) and layout position; the preview updates live.
+1. Click “Choose image…”, drag the crop area and adjust the aspect ratio (such as 16:9) and position. The preview updates as you work.
 2. Drag the **mask** slider (0.1–0.9) to dim the image so text stays readable.
 3. Saved immediately; the main-window wallpaper also shows through the embedded Web UI background (chat pages reveal the wallpaper).
 4. Images are copied to `%APPDATA%/DeepSeek Harness Desktop/wallpapers`; deleting the original file has no effect.
@@ -129,7 +125,7 @@ This guide walks you through the desktop client end to end: installation, config
 
 **配置**:先在 [QQ 开放平台](https://q.qq.com) 关闭机器人的**「允许被添加为好友」**(只有你本人能把它加为好友 / 拉进群,这是个人主体唯一可用的访问控制),再「设置 → 桌面端 → QQ 机器人」→ 勾选「启用」(首次启用会强制确认上一步)→ 填入 AppID / AppSecret → 可填「允许的用户 openid」做第二层收紧(**可选,留空 = 不限制**:QQ 的 openid 识别需企业主体,个人主体拿不到自己的,发一条消息即可在设置页状态里看到被拒的 openid 并填入)→ 可填「默认工作区/目录」(任务未指定时使用)、勾选「**默认对话模式**」(非指令消息直接进入纯对话,无需先发「进入」)→ 状态显示「✓ 已连接 QQ」即就绪。
 
-**指令**(私聊机器人;发送无法识别的消息会自动回复完整指令集与示例):
+在私聊中发送 `帮助` 查看机器人指令和示例。
 
 | 指令 | 说明 | 示例 |
 |---|---|---|
@@ -159,9 +155,9 @@ This guide walks you through the desktop client end to end: installation, config
 
 **Preparation**: register a bot on the [QQ Open Platform](https://q.qq.com) to get AppID / AppSecret (real-name required).
 
-**Configuration**: **Settings → Desktop → QQ bot** → enable → fill AppID / AppSecret → optionally set a **default workspace/directory** (used when a task command specifies none) and enable **default chat mode** (non-command messages enter pure chat directly, no `进入` needed) → status shows "✓ Connected" when ready.
+Before enabling the bot, disable **允许被添加为好友** (allow friend requests) on the QQ Open Platform. In **Settings → Desktop → QQ bot**, enter your AppID and AppSecret, enable the bot and confirm the platform setting. You can specify a default workspace and enable **default chat mode** to send messages without first typing `进入`.
 
-**Commands** (private-chat the bot; sending anything unrecognized replies with the full command set and examples):
+Send `help` in a private chat to see the commands and examples.
 
 | Command | Description | Example |
 |---|---|---|
@@ -185,7 +181,7 @@ This guide walks you through the desktop client end to end: installation, config
 
 **Typical flow**: `工作区` to list → `进入 qqbot` → chat continuously (fix code, look things up…) → `退出`.
 
-**Notes**: QQ official bots are mainly **passive-reply**, but within 48h of a user interaction they support **proactive push** (task done/failed reports, instant approval/question notifications; **approval messages carry inline Allow/Deny buttons** — tap to answer, or reply with text); long replies are split automatically; if a push fails, pending items are still appended to the next reply as a reminder.
+Within the 48-hour interaction window, QQ bots with the required permissions can send task reports, questions and approval requests. You can respond to low-risk approvals in chat. Review high-risk operations on your PC. If a notification fails, pending items appear at the end of the next reply.
 
 ---
 
@@ -205,7 +201,7 @@ This guide walks you through the desktop client end to end: installation, config
   4. **排查内容安全拦截**:部分中转站接入外部审核,触发风控时上游直接 Reset 连接而不返回标准结束符。把输入改成最简单的 `hi` 对比:若 `hi` 正常而复杂 prompt 报错,则是提示词命中敏感词,需修改提示词或联系中转客服。
   5. **网络层面(惊群效应)**:延迟接近 1 秒(TCP 重传超时)时检查到中转站的延迟/丢包(ping、mtr);延迟 >200ms 可开启中转站「跨境加速」或切换更近节点。
   6. **终极确认**:开启中转站 debug 模式查看原始响应;若返回 `{"error":"upstream timeout"}`,直接联系客服申请提高 Upstream Read Timeout 白名单阈值。
-- **Q:换电脑/重装后壁纸和配置还在吗?** A:在,它们保存在 `%APPDATA%/DeepSeek Harness Desktop`,卸载不会删除。
+- **重装或换电脑后，壁纸和配置还在吗？** 卸载时会保留本机的 `%APPDATA%\DeepSeek Harness Desktop`。换电脑时需要导出并导入配置，另行复制壁纸并重新选择图片。
 
 **English**
 
@@ -221,7 +217,7 @@ This guide walks you through the desktop client end to end: installation, config
   4. **Content-safety blocking**: some relays add external review — on a policy hit the upstream resets the connection without a normal terminator. Try the simplest input `hi` as a control: if `hi` works but your complex prompt errors, the prompt hit a sensitive-word filter — revise it or contact relay support.
   5. **Network (thundering herd)**: a delay near 1s smells like TCP retransmission timeout — check latency/packet loss to the relay (ping, mtr); if latency >200ms, enable the relay's "cross-border acceleration" or switch to a nearer node.
   6. **Final confirmation**: enable the relay's debug mode and inspect the raw response; if it returns `{"error":"upstream timeout"}`, ask support to raise the Upstream Read Timeout allowlist.
-- **Q: After reinstalling, are my wallpapers and config still there?** A: Yes — they live in `%APPDATA%/DeepSeek Harness Desktop` and uninstallation does not delete them.
+- **Will I keep my settings and wallpapers after reinstalling or switching PCs?** The uninstaller leaves `%APPDATA%\DeepSeek Harness Desktop` in place. On a new PC, import your exported settings, copy your wallpaper images separately and select them again.
 
 ---
 
@@ -230,9 +226,9 @@ This guide walks you through the desktop client end to end: installation, config
 **中文**
 
 - 本项目**自定义许可**:衍生项目不得商用(DeepSeek 官方、作者、有关项目贡献者及书面授权者除外),必须开源;详见 [LICENSE](../LICENSE)。
-- 安装包/zip **不含**任何本地配置、壁纸、令牌、密钥、会话数据或日志;用户数据仅在 `%APPDATA%/DeepSeek Harness Desktop`。
+- 安装包和 ZIP 不含个人数据。桌面配置、壁纸和日志位于 `%APPDATA%\DeepSeek Harness Desktop`。Harness 会话和模型配置由 `DSH_HOME` 管理，默认为 `~/.dsh`。
 
 **English**
 
 - This project uses a **custom license**: no commercial use of derivative projects (except DeepSeek AI, the author, project contributors, and written-authorized parties); derivatives must stay open source. See [LICENSE](../LICENSE).
-- Packages contain **no** local config, wallpapers, tokens, keys, session data, or logs; user data lives only in `%APPDATA%/DeepSeek Harness Desktop`.
+- Packages exclude personal data. Desktop settings, wallpapers and logs live under `%APPDATA%\DeepSeek Harness Desktop`. Harness stores sessions and model settings under `DSH_HOME`, which defaults to `~/.dsh`.

@@ -1,6 +1,6 @@
 # 桌面端设置插件
 
-适用于 dsh-desktop 0.7.1 和 `@deepseek-ai/dsh@0.3.0-rc.4` 的 web profile。
+适用于 dsh-desktop 0.7.2 和 `@deepseek-ai/dsh@0.3.0-rc.4` 的 web profile。
 
 ## 如何使用
 
@@ -14,7 +14,7 @@
 
 供应商、OpenAI 兼容网关和凭据在官方「设置 → 模型」管理。尚未配置模型时，顶栏「配置模型」也走这个入口。官方设置对话框提供配置文件操作。顶栏仍通过 `models/catalog` 读取模型，用 `settings/replace` 更改后续新会话的默认模型。
 
-在「Harness 服务」面板展开「查看运行日志」可读取当前托管进程最近的启动输出和错误，方便排查登录、端口或插件故障。桌面日志导出及打开数据目录在服务离线时仍可用。手机 PWA 配对、机器人和 Webhook 使用桌面端自己的网关，和 Harness 的远程连接独立。
+在「Harness 服务」面板展开「查看运行日志」可读取当前托管进程最近的启动输出和错误，方便排查登录、端口或插件故障。服务离线时仍可导出桌面日志或打开数据目录。手机 PWA 与 Webhook 共用桌面端的局域网网关。QQ 和 Telegram 机器人各自连接对应平台，无需开启该网关。这些入口与 Harness 的「远程连接」设置相互独立。
 
 ![官方设置中的桌面端分区](screenshots/desktop-settings.png)
 

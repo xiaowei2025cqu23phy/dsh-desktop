@@ -1,335 +1,231 @@
 # DeepSeek Harness Desktop
 
-English | [中文](README.md)
+English · [简体中文](README.md)　|　[Download for Windows x64](https://github.com/xiaowei2025cqu23phy/dsh-desktop/releases) · [Changelog](CHANGELOG.md)
 
-[![build](https://github.com/xiaowei2025cqu23phy/dsh-desktop/actions/workflows/build.yml/badge.svg)](https://github.com/xiaowei2025cqu23phy/dsh-desktop/actions/workflows/build.yml)
-[![release](https://img.shields.io/github/v/release/xiaowei2025cqu23phy/dsh-desktop)](https://github.com/xiaowei2025cqu23phy/dsh-desktop/releases)
-[![license](https://img.shields.io/badge/license-custom-blue)](LICENSE)
+## What it is
 
-A desktop client for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (Electron + TypeScript).
+**DeepSeek Harness Desktop is a Windows client built around the official [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web UI.**
 
-## What this is
+The app starts Harness for you. Open a project folder and ask the AI to explain code, organize documentation or edit files. Windows notifies you when Harness needs an answer or approval. Away from your desk, you can pick up the same conversation on your phone over the local network.
 
-The main window opens the official Harness Web UI for sessions, workspaces, files, approvals and experimental plugins. The desktop app hosts the service and adds a few ways to use it away from your desk.
+<p align="center">
+  <a href="docs/screenshots/desktop-settings.png"><img src="docs/screenshots/desktop-settings.png" width="76%" alt="Desktop alongside Models and Agent presets in the official Harness settings dialog"></a>
+  <a href="docs/screenshots/pwa-chat.png"><img src="docs/screenshots/pwa-chat.png" width="21%" alt="A phone conversation showing a night reading palette and a CSS snippet with a copy button"></a>
+</p>
 
-- Receive notifications for approvals, questions and task results. Set quiet hours when needed.
-- Pair a phone on the same LAN to read streaming replies and answer requests in the conversation.
-- Run tasks through QQ, Telegram or a webhook. Manage access and budgets on the desktop.
-
-Session data lives on the computer. Content sent to a model, paired device or bot travels over that channel.
+The main window is the official Harness Web UI. Use it for workspaces, files, sessions, approvals and experimental plugins. Open **Settings → Desktop** for wallpaper, the screensaver, notifications, phone access, bots and service controls.
 
 ## Contents
 
-- [Download & Install](#download--install) · [Fresh-install in 3 steps](#-fresh-install-in-3-steps-for-new-machines)
-- [Features](#features) · [Demos](#demos)
-- [Quick Start](#quick-start) · [Feature Details](#feature-details)
-- [Development](#development) · [Harness wire protocol](#harness-wire-protocol) · [Known Limitations](#known-limitations)
-- [Credits](#credits) · [Support](#support)
+[Download and install](#download-and-install) · [Quick start](#quick-start) · [Highlights](#highlights) · [Phone access](#continue-on-your-phone) · [Features](#features) · [Privacy](#privacy)
 
-## License & Terms of Use
+[Development](#development) · [Harness protocol](#harness-protocol) · [Known limitations](#known-limitations) · [License](#license) · [Credits](#credits) · [Support](#support)
 
-This project is licensed under a **custom license** (see [LICENSE](LICENSE)). Core terms:
+## Download and install
 
-- **No commercial use**: No derivative project may be used for commercial purposes (except DeepSeek AI, the author, project contributors, and individuals/organizations with the author's explicit written authorization).
-- **Must stay open source**: Any derivative project must publish its source code and comply with this license.
-- **Broader grants**: The author reserves the right to grant broader terms (including commercial use) to specific individuals/organizations with explicit written authorization; without it, the default terms apply.
-- Third-party dependencies (DeepSeek Harness, `@tencent-connect/qqbot-nodejs`, Electron, etc.) follow their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and "Credits" below.
+Desktop **0.7.2** targets **Windows x64** and pins Harness to **0.3.0-rc.4**.
 
-## Privacy
+### Install Node.js
 
-- Release packages (installer exe / zip) contain only application code and runtimes — **no** local configuration, wallpapers, access tokens, API keys, session data, or logs.
-- User wallpapers, tokens, and configuration live under the system user directory (`%APPDATA%/DeepSeek Harness Desktop`) and never enter the packages or the repository.
-- The installer **never deletes user data**: uninstallation keeps `%APPDATA%` config and wallpapers (`deleteAppDataOnUninstall = false`).
-- Building from source produces the same privacy guarantees.
-- Release packages ship `LICENSE` and `THIRD_PARTY_NOTICES.md` under the install directory's `resources/` folder (same place for the portable zip).
+Both packages include Electron and its built-in database support. The app starts Harness with your system’s `npx`, so install [Node.js](https://nodejs.org/en/download) with npm and npx first.
 
-## Download & Install
+Harness declares `^24.22.3 || >=26.13.1`. Choose a 24.x release starting at 24.22.3, or use 26.13.1 or later. Open a new PowerShell window and check that both commands print a version number.
 
-Download from [GitHub Releases](https://github.com/xiaowei2025cqu23phy/dsh-desktop/releases). Three forms:
+```powershell
+node --version
+npx --version
+```
 
-| Form | File | Notes |
-|---|---|---|
-| **Installer (recommended)** | `DeepSeek-Harness-Desktop-Setup-*.exe` | NSIS installer; double-click to install; creates Start Menu and desktop shortcuts; optional install directory |
-| Portable | `DeepSeek.Harness.Desktop-*.win.zip` | Extract and run; no installation; great for USB drives |
-| From source | Clone repo, `npm install && npm start` | Build it yourself |
+> Node.js 26.8.1 also worked in local tests, but it falls below the declared minimum for 26.x. Use a version in the supported range for a fresh install.
 
-Uninstalling keeps user config and wallpapers (does not delete `%APPDATA%`); for a full cleanup remove `%APPDATA%/DeepSeek Harness Desktop` manually.
+### Choose a package
 
-> The app targets **Windows x64**. The pinned harness declares support for Node.js `^24.22.3 || >=26.13.1`.
-> The packaged build bundles the Electron runtime and uses its built-in `node:sqlite` — no external database needed. A system Node is only used for source builds/tests, and for hosting the harness via `npx`.
-> Configure your model key in the embedded Web UI on first launch.
+Choose a package from the [0.7.2 release page](https://github.com/xiaowei2025cqu23phy/dsh-desktop/releases/tag/v0.7.2) or click a filename to download it directly.
 
-### 🆕 Fresh-install in 3 steps (for new machines)
+- **Installer (recommended)** [DeepSeek-Harness-Desktop-Setup-0.7.2.exe](https://github.com/xiaowei2025cqu23phy/dsh-desktop/releases/download/v0.7.2/DeepSeek-Harness-Desktop-Setup-0.7.2.exe)<br>
+  Run the installer and choose a folder. It creates desktop and Start menu shortcuts.
+- **ZIP** [DeepSeek.Harness.Desktop-0.7.2-win.zip](https://github.com/xiaowei2025cqu23phy/dsh-desktop/releases/download/v0.7.2/DeepSeek.Harness.Desktop-0.7.2-win.zip)<br>
+  Extract the entire archive and run `DeepSeek Harness Desktop.exe`.
 
-The installer ships without the agent runtime and without any config/keys (by design — privacy first). On a new PC:
+On first launch, `npx` downloads the pinned version of Harness if needed. This can take a few minutes. There’s no need to install `dsh` or start a server yourself. To run from source, see [Development](#development).
 
-1. **Install Node.js (LTS)** — download the Windows Installer (.msi, matching the version range above) from https://nodejs.org/zh-cn/download and click through; or run `winget install OpenJS.NodeJS.LTS` in PowerShell. Verify with `node -v` in a new terminal. (Slow network? `npm config set registry https://registry.npmmirror.com`.)
-2. **Install this desktop app** — download the installer above (or the portable zip) and run it.
-3. Open **Settings → Models** and configure a provider and API key. When no models are configured, use the model setup button in the top bar.
+## Quick start
 
-> No manual dsh install needed: on first launch the desktop fetches the agent runtime via `npx`.
-> Want the QQ bot too? Register a bot on the QQ Open Platform and paste AppID/Secret into Settings → Desktop → QQ bot (see [QQ-BOT.md](docs/QQ-BOT.md)).
+1. **Set up a model.** Wait for the [main window](docs/screenshots/desktop.png) to load. Click **配置模型** (Configure model) in the top bar or open **Settings → Models** in Harness. Add your provider and API key. Skip this step if you already have a working model.
+2. **Choose a default.** The model picker in the top bar sets the default for new sessions. To switch models for just one conversation, use the picker in that session.
+3. **Send your first message.** Start a new session and choose a folder as your workspace. Try asking “Suggest a soft color palette for reading at night. Give me colors for the background, body text and links.” Once the reply starts streaming, you’re ready to go.
 
-> 📖 Step-by-step installation, configuration, phone and QQ-bot usage: [Hands-on Guide (bilingual)](docs/USAGE.md). Hook up DingTalk / Feishu / Home Assistant / iOS Shortcuts and more: [Integration Guide](docs/INTEGRATIONS.md). 🤖 Full QQ-bot guide (deploy/permissions/commands/FAQ): [QQ-BOT.md](docs/QQ-BOT.md). 📱 Phone PWA features: [PWA.md](docs/PWA.md).
+Phone access and bots are off by default. You can turn them on later. The [bilingual walkthrough](docs/USAGE.md) covers setup and common tasks.
+
+> **Stuck on startup?** Click **服务设置** (Service settings), or Shift-click **设置** (Settings) in the top bar. In the local drawer, open **服务 → Harness 服务 → 查看运行日志** to see the logs. Check Node.js, npx and network access, then click **重启服务** to restart Harness.
+
+## Highlights
+
+### Desktop controls in Harness settings
+
+Click **设置** (Settings) in the top bar to go straight to **Desktop** in the official Harness settings dialog. Desktop sits alongside Models and Agent presets. A bundled plugin adds 12 controls in three groups.
+
+| Group | Controls |
+| --- | --- |
+| Personalization and alerts | Appearance and wallpaper, Screensaver, Notifications and quiet hours, Usage budgets |
+| Remote access and bots | Mobile access (PWA), QQ bot, Telegram bot, Webhook endpoint |
+| Service and maintenance | Harness service, Backup and restore, Diagnostics and support, Software updates |
+
+You can toggle **the idle screensaver, desktop notifications and startup update checks** right here. Click a row for more options. Choose **返回** (Back) or press Esc to return to Harness settings.
+
+The Desktop section appears only in the embedded Web UI. If the page is still loading or the plugin is unavailable, the settings button opens the local drawer. Shift-click it to open the drawer at any time. See the [settings plugin guide](docs/DESKTOP-SETTINGS.md) (in Chinese).
+
+### Continue on your phone
+
+The phone client is a progressive web app (PWA) that opens in your browser. Harness keeps running on your PC, so there’s no need to enter a model API key on your phone.
+
+1. Connect both devices to the same trusted network. On your PC, open **Settings → Desktop → Mobile access (PWA)** and enable LAN access.
+2. Scan the QR code with your phone’s camera. You can also open the LAN address shown in the panel and paste the access token into your mobile browser.
+3. Search by workspace or session title. Open the conversation you just started and ask “Can you turn those colors into CSS variables?” Harness already has the context.
+
+<p align="center">
+  <a href="docs/screenshots/pwa-connect.png"><img src="docs/screenshots/pwa-connect.png" width="26%" alt="Phone pairing screen with QR scanning and fields for a PC address and token"></a>
+  <a href="docs/screenshots/pwa-sessions.png"><img src="docs/screenshots/pwa-sessions.png" width="26%" alt="Searchable sessions grouped by workspace, with one reply in progress"></a>
+</p>
+
+- **Follow a reply.** Read streaming Markdown and copy code blocks. While Harness is responding, send a message to queue it for the next turn, tap **插入** to add instructions to the current turn, or stop generation.
+- **Answer requests.** Respond to questions directly in the chat. For approvals, review the tool and its reason before choosing **允许一次** (Allow once) or **拒绝** (Reject). If you need more context, check the operation on your PC first.
+- **Manage sessions.** Tap **新对话** (New chat) to choose a workspace or preset folder. The model button beside the message box affects only the current session. Use the **…** menu to export Markdown, archive a session or restore it.
+- **Pick a theme.** Tap the connection status to open **连接与外观** (Connection and appearance). Choose **Aurora** (极光), **Tide** (潮汐) or **Dusk** (晚霞). Each theme pairs translucent glass panels with a gradient and can show the phone wallpaper you set on your PC.
+
+By default, the gateway uses HTTP on port `3082` and turns off after two hours. Check the panel for the actual address and expiry time. After a brief network drop, the app reconnects and restores the conversation and pending requests. See the [phone guide](docs/PWA.md) (in Chinese) for HTTPS setup and pairing help.
+
+> **Keep your QR code, pairing link and access token private.** Anyone who can reach the gateway with a valid token can start tasks and respond to approvals. Use it only on a trusted LAN and keep it off the public internet. If the token may have leaked, click **重新生成并断开旧设备** to rotate it and disconnect existing devices.
 
 ## Features
 
-### ✨ Highlights
+### Notifications and quiet hours
 
-- **Embedded Web UI** includes sessions, tools, and plugins. The desktop hosts a single harness instance and takes the address and login token from its own startup output.
-- **Screensaver (system screensaver replacement)**: after N idle minutes, a fullscreen wallpaper + clock appears; click, key, wheel, or touch exits instantly (mouse movement does not, so a jittery mouse doesn't dismiss it). **Purely visual — it runs no agent task**, spending no tokens or CPU. Can be registered as the Windows system screensaver, with the previous settings backed up and restored.
-- **Phone PWA** supports QR pairing, workspace groups, search, streaming Markdown, steering, model switching, exports and reconnection. Answer approvals and questions in the conversation.
-- **Glass themes** offer three gradients with optional phone wallpaper from the desktop. The app shell can be cached over trusted HTTPS.
-- **QQ / Telegram bot channels**: run tasks from private chat (in groups the bot chats only — every command and query is ignored); **proactive push** enabled (QQ 48h interaction window) — task done, failed, or needs approval, the bot comes to you; low-risk approvals carry inline **Allow/Deny buttons** (high-risk write/delete/exec operations are routed to the desktop for confirmation); access control is **disabling "allow being added as a friend" on the platform** (confirmed once on first enable) plus an optional **openid allowlist** (empty = unrestricted).
-- **QQ bot experience (0.6.0+)**: workspace-less tasks merge into one per-user default task session (no more session spam; the same session is reused across restarts); pick a workspace with `任务 @workspace` or send tasks while inside a workspace chat; `进展` shows the phase (thinking/tool/output/done + product hint); tasks are silent by default, `播报` opts into live digests; robot chats (DM & groups) live in a visible "机器人对话" workspace; **groups are chat-only — commands and queries are ignored** (so strangers cannot read your data or drive your PC) with a safety reminder; archived sessions can be brought back anytime with `恢复 <sessionId>`; full command set & deployment/permission guide: [QQ-BOT.md](docs/QQ-BOT.md).
-- **Default chat mode**: with one toggle, plain messages enter pure chat directly (no workspace bound) — no command prefix needed.
-- **Unified settings** bring wallpaper, screensaver, notifications, budgets, mobile access and bots into **Settings → Desktop**. Manage providers and keys in **Settings → Models** and switch the default model from the top bar.
-- **Per-surface wallpapers + beads pixel filter**: separate wallpapers for main window / phone / screensaver, crop editor, position offset, mask; import your own images and pixelate them locally (no copyright issues); five built-in packs (Deep Space / Beads / Starfield / Geometric / Cyber) applied to all three surfaces in one click.
-- **Harness hosting** runs `@deepseek-ai/dsh@0.3.0-rc.4` on a port assigned by the OS and can restart the process after a crash.
-- **Notifications and quiet hours** include separate switches for approvals, questions, task completion and failures.
-- **Usage budgets** include daily and monthly limits, a cost multiplier and optional blocking of new bot, queued and scheduled tasks. Configured limits are checked after each turn.
-- **Maintenance** includes configuration backups, diagnostics and updates. Expand the logs inside Harness service to see startup output and errors.
-- **SQLite local storage**: activities, audit and the task queue live in local SQLite (`userData/local.db`, zero extra dependencies) with transactional writes and indexed queries; legacy JSON data migrates automatically on first launch.
-- **System tray**: auto-start on boot, one-click screensaver, quick Web UI access, update notifications.
+Turn notifications on or off separately for approvals, questions, completed tasks, failed tasks and software updates. Set quiet hours and decide whether approvals and failures can interrupt them. To receive completion and failure reports for bot tasks, enable **主动汇报** (proactive reports) in that bot’s panel as well.
 
-## Demos
+Closing the main window leaves the app running in the system tray. Right-click its icon to reopen the window, pause or resume phone access, start the screensaver, launch at sign-in or quit the app.
 
-**Desktop** opens the official session page. Settings in the top bar opens the [Desktop section](docs/screenshots/desktop-settings.png).
+### Wallpapers and screensaver
 
-![Main window](docs/screenshots/desktop.png)
+Under **Appearance and wallpaper**, choose separate backgrounds for the main window, phone and screensaver. Apply a built-in pack or import your own image. You can crop it, adjust its position and apply a pixel bead effect on your PC.
 
-**Phone** lets you pair, find a session and pick up the conversation.
+Click **AI 屏保** in the top bar for a full-screen wallpaper and clock. The screensaver itself never starts a task or calls a model. Click, press a key, scroll or tap to dismiss it. Moving the mouse won’t interrupt it.
 
-<p>
-  <img src="docs/screenshots/pwa-connect.png" width="31%" alt="Pair by QR code or token">
-  <img src="docs/screenshots/pwa-sessions.png" width="31%" alt="Search sessions and browse workspace groups">
-  <img src="docs/screenshots/pwa-chat.png" width="31%" alt="Mobile conversation with a code block">
-</p>
+For automatic activation, enable idle detection under **Screensaver**. The default delay is five minutes. You can also register it as your Windows screensaver. The app saves the previous settings and restores them when you unregister it.
 
-Screenshots use an isolated profile and sample messages.
+### Bots and webhooks
 
-## Quick Start
+The QQ and Telegram bots run on your PC independently of the phone gateway. Send `status` in a private chat to check the connection, then `workspaces` to list workspaces. If you have one named `demo`, try `run @demo Summarize the installation steps in the README`.
 
-```sh
-npm install
-npm start        # build and launch the desktop app
-```
+| Channel | Setup and access |
+| --- | --- |
+| QQ bot | Disable **允许被添加为好友** (allow friend requests) on the QQ Open Platform. Enter the AppID and AppSecret and confirm the setting on first use. An empty openid list allows anyone who can reach the bot. The bot chats in groups but accepts commands and queries only in private. |
+| Telegram bot | Enter the token from BotFather. Click **绑定我的 ID** (Link my ID) or enter an allowed user ID. The bot replies only to listed users in private chats and ignores group messages. An empty list locks the bot. |
+| Webhook | Enable the phone gateway. POST `{"text":"status"}` to `/api/command` with the header `Authorization: Bearer <token>`. Use the same address, port and token as the phone app. |
 
-The desktop starts `npx --yes @deepseek-ai/dsh@0.3.0-rc.4 web --port 0 --no-open` by default. It connects only to the loopback URL printed on that process's stdout.
+In a private bot chat you can answer questions and handle low-risk approvals. For operations flagged as high risk, open the corresponding session on your PC. See the [bot guide](docs/QQ-BOT.md) (in Chinese) and [webhook examples](docs/INTEGRATIONS.md).
 
-## Feature Details
+### Usage budgets
 
-### Model switching
+Set daily and monthly limits in yuan and adjust the cost multiplier as needed. A limit of `0` means unlimited. With a limit set, the app estimates costs after each turn. It sends an alert at 80% using the task failure notification settings.
 
-The "default model" dropdown in the top bar lists every configured provider and model:
+At the limit, you can choose to receive a warning or block new tasks from starting. Blocking applies to tasks submitted through bots or webhooks, as well as tasks queued or scheduled by the desktop app.
 
-- The top bar saves the default for new sessions through `settings/replace`. `session/selectModel` changes a single session.
-- Manage providers, OpenAI-compatible gateways, keys and reasoning parameters in the embedded Web UI under **Settings → Models**. Existing settings remain in place.
+### Service and maintenance
 
-### Desktop settings
+- **Harness service** starts with the app on a port assigned by the OS and restarts after a crash. Change the working directory or `DSH_HOME`, read the logs or restart the service here.
+- **Backup and restore** saves a local copy of your desktop settings and lets you export or import a sanitized JSON file. Backups and exports omit the gateway token, QQ AppSecret and Telegram token. Imports keep the existing values on this PC. Back up sessions and wallpaper images separately.
+- **Diagnostics and support** collects and exports a redacted report. Review hostnames, paths, network addresses and log entries before sharing it.
+- **Software updates** checks GitHub Releases at startup or on demand. When an update is available, open the download page to install it yourself.
 
-Click **Settings** in the top bar to go straight to **Desktop** in the Harness settings dialog. Toggle the idle screensaver, desktop notifications and startup update checks inline. Click a row to open its native panel, then use **Back** or Esc to return.
+## Privacy
 
-The app loads the bundled plugin at startup. If the service is unavailable, the top bar opens the local drawer. Shift-click **Settings** to open it directly at any time. See the [installation and recovery notes](docs/DESKTOP-SETTINGS.md).
-
-### Screensaver
-
-Manage idle detection and system integration in **Settings → Desktop → Screensaver**.
-
-| Setting | Description |
-|---|---|
-| Enable idle detection | Enter the fullscreen screensaver once idle passes the threshold |
-| Idle minutes before trigger | Default 5 minutes |
-
-The screensaver is a **pure screensaver**: a fullscreen wallpaper and clock. It starts no agent task, calls no model and spends no tokens. Its job is to cover the screen, not to run work for you unattended — use **Scheduled tasks** or a bot channel for that; they have their own switches and quotas.
-
-**Exit: click, key, wheel or touch — all instant**; mouse movement does not exit (so a jittery mouse doesn't dismiss it). The main process also watches input, so it still exits even if the page hangs.
-
-**Anti-bounce**: both the system-screensaver launch (`/s`) and idle auto-activation are subject to a 5-minute exit cooldown — once you dismiss it, neither will bring it back for 5 minutes. The manual top-bar button is exempt.
-
-**Register as the Windows system screensaver**: after clicking "register as system screensaver", Windows' lock/timeout mechanism launches this app with `/s` straight into fullscreen (registry `HKCU\Control Panel\Desktop\SCRNSAVE.EXE`, no admin required; the previous setting is backed up before registering and restored on unregister. Clicking register again only updates the timeout — it never overwrites the saved backup).
-
-### Harness service
-
-The desktop manages only the instances it starts. It ignores the legacy `mode`, `port`, `url`, and `launchToken` settings. You can configure automatic startup, working directory, `DSH_HOME`, and shutdown behavior. A custom launch script must support `--port 0 --no-open` and print the same login URL format.
-
-### Appearance · wallpapers
-
-Choose backgrounds separately in **Settings → Desktop → Appearance and wallpaper**.
-
-- **Main window** wallpaper shows through the top bar, settings drawer and embedded session view. The desktop pet is optional.
-- **Phone** wallpaper can be set independently and toggled in the phone's connection and appearance sheet.
-- **Screensaver wallpaper**: fullscreen background with an adjustable mask (0.1–0.9) for legibility.
-- Images are copied into the app data directory (`%APPDATA%/DeepSeek Harness Desktop/wallpapers`) so moving/deleting the original is harmless; png/jpg/jpeg/gif/webp/bmp supported.
-
-### Phone remote control (PWA)
-
-1. Open **Settings → Desktop → Mobile access (PWA)** and enable the LAN gateway. The default port is `3082`. Use the address and access period shown on the desktop.
-2. Connect both devices to the same trusted Wi-Fi. Scan the QR code with your phone camera, or open the gateway in a browser and enter the token. Devices that supply an ID are registered on first connection.
-3. Search sessions or start a conversation in an existing workspace, a preset root or the default directory. The model button beside the composer only changes the current session. Queue or steer a message, stop generation, and use the session menu to archive or export Markdown.
-4. Tap the connection status for theme, wallpaper and connection settings. After a network drop the app reconnects, syncs the conversation and restores pending questions and approvals. See the [phone guide](docs/PWA.md).
-
-**Keep the token and QR code private.** Access defaults to two hours. The desktop can pause all connections, restrict devices, pause on lock or rotate the token. Devices report their own identifiers, so rotate the token if it may have leaked. Keep the gateway off the public internet.
-
-## QQ Bot Remote Control (optional)
-
-First, on the [QQ Open Platform](https://q.qq.com) **disable the bot's "allow being added as a friend"** — only you can then add it as a friend or pull it into a group. This is the only access control available to individual (non-enterprise) accounts. Then, in **Settings → Desktop → QQ bot**, fill in the AppID/AppSecret (empty = disabled); enabling it for the first time asks you to confirm that platform-side step. An **allowed-user openid allowlist** is optional (empty = unrestricted — openid identification requires an enterprise account, so individual accounts cannot obtain their own openid; send the bot a message and the rejected openid shows up in the status panel). You can also set a **default workspace/directory** (used when a task command does not specify one). Private-chat the bot; sending anything unrecognized replies with the full command set and examples:
-
-| Command | Description | Example |
-|---|---|---|
-| `状态` / `会话` / `工作区` / `模型` | Status / sessions / workspaces / models | `状态` |
-| `任务 <description>` | Run a task in the default workspace | `任务 分析这个仓库的架构` |
-| `任务 @<workspace> <description>` | Run in a specific workspace | `任务 @qqbot 修复登录 bug` |
-| `任务 目录:<path> <description>` | Run in a specific directory (workspaces/preset roots only) | `任务 目录:D:/work 写一个脚本` |
-| `进入` | **Pure chat**: no workspace bound, friend mode | `进入` |
-| `进入 <workspace/dir>` | Chat inside that workspace (assistant mode) | `进入 qqbot`、`进入 D:/work` |
-| *(chat mode)* | Just send messages, no prefix needed; the agent's reply is **pushed back automatically**, no "sent" noise; `退出` ends it | `帮我看看项目里的 TODO` → 💬 reply → `退出` |
-| `进展 <sessionId>` | Live task progress (status / tool stats / latest output) | `进展 session-xxxxxxxx` |
-| `停止 <sessionId>` / `打开 <sessionId>` | Stop a task / view session content | `停止 session-xxxxxxxx` |
-| `允许` / `拒绝` | **Approval replies**: allow/reject a pending permission request (add a session id when several are pending) | `允许`、`拒绝 session-xxxxxxxx` |
-| `选 <number>` | **Question replies**: answer an agent question (multi-select `选 1 3`, custom `选 自定义:…`, batch `#2 选 1`) | `选 2` |
-| `定时 <duration> <task>` | **Scheduled tasks**: once (`10分钟`/`5m`/`2小时`/`1天`) or daily (`每天9:00`) | `定时 10分钟 检查更新` |
-| `定时列表` / `取消定时 <index>` | List / cancel scheduled tasks | `取消定时 2` |
-| `目录 <path>` / `文件 <path>` | Browse workspace dirs / view text files (allowlisted) | `目录 D:/work`、`文件 D:/work/README.md` |
-| `导出 <sessionId>` | Export a session to Markdown (saved under the desktop `exports/` dir) | `导出 session-xxxxxxxx` |
-| `用量` | Today's usage stats (sessions/turns/tokens) | `用量` |
-| `角色 <setting>` | **Role-play**: set a character for chat mode (pure chat only); `角色 无` clears it | `角色 你是温柔的英语老师` |
-| *(send an image in DM)* | **Image understanding**: in chat mode, send an image and the agent analyzes it | send a screenshot → `看看这张图有什么问题` |
-
-**Buttons**: after a task starts, inline buttons appear — ⏹ Stop / 📋 Progress / 📖 Open; approvals carry ✅ Allow / ❌ Deny; single-choice questions carry option buttons — tap to act/answer, almost no typing needed.
-
-**Mode prompts**: `任务 xxx` commands run the agent as a **professional assistant**; chat mode speaks like a **friend**. Both prompts are customizable in the desktop app (**Settings → Desktop → QQ bot**); leave blank to disable injection. **Role-play**: `角色 <setting>` adds a character to chat mode (e.g. "你是温柔的英语老师"), `角色 无` clears it; a default character can also be preset in the desktop app.
-
-**Image understanding**: in chat mode, just send an image in a DM and the agent analyzes it — no extra configuration needed.
-
-**Chat visibility**: QQ/Telegram chat sessions are pinned at the top of the phone PWA sidebar under "🤖 机器人对话" — open it to see the full conversation and follow it live (streaming).
-
-Typical flow: `工作区` to list → `进入 qqbot` → chat freely → `退出`.
-
-Built on [@tencent-connect/qqbot-nodejs](https://github.com/tencent-connect/qqbot-nodejs) (WebSocket gateway); protocol references: [QQ Open Platform API v2](https://bot.q.qq.com/wiki/develop/api-v2/) and the [Agent QQBot guide](https://bot.q.qq.com/wiki/agent-qqbot/). QQ official bots are mainly **passive-reply**, but within 48h of a user interaction they support **proactive push**; long replies are split automatically. When the agent needs **approval or an answer, a notification is pushed immediately** (QQ within the interaction window, and Telegram), and if the push fails, pending items are still appended to the next reply as a reminder. The phone PWA shows approval/question cards inline so you can allow/deny or answer in one tap. Both channels can enable **default chat mode**, so non-command messages go straight into pure chat without `进入` first.
+- Release packages exclude personal settings, wallpapers, keys, tokens, sessions and logs. Both packages store desktop preferences, wallpapers and logs under `%APPDATA%\DeepSeek Harness Desktop`. The uninstaller leaves this folder in place.
+- Harness manages sessions and model settings locally under `~/.dsh` by default. Set `DSH_HOME` to use another location. Content you send to model providers, paired devices or bots travels over the corresponding channel.
+- **在此设备上记住连接** (Remember this connection) is checked by default. It saves the gateway address and token in the phone’s browser. On a shared device, uncheck it and clear saved connection details under **连接与外观** when finished.
 
 ## Development
 
-```sh
-npm run build    # tsc compiles main/preload/renderer/remote into dist/, then esbuild bundles the PWA and copies static assets
-npm start        # build + electron .
+### Run from source
 
-npm test         # offline test suite (no harness needed): command parsing, RPC protocol, approval flow, task queue, SQLite, gateway disconnect
-npm run lint     # ESLint (flat config, type-aware rules)
-npm run smoke             # real Harness with a local model fixture
-npm run test:settings     # isolated Electron and the official settings UI
-node scripts/check-ui.mjs # isolated Electron, real gateway and sample phone sessions
-node scripts/check-ui.mjs --live # real rc.4 with phone UI and local model fixture
+Use Windows x64 with Node.js and npm. The desktop project declares Node.js `>=22.13.0`. To run Harness, use a version in the [range listed above](#install-nodejs).
 
-npm run pack          # package installer + portable zip into release/
-npm run pack:zip      # portable zip only
-npm run pack:portable # single-file portable exe only
+```powershell
+git clone https://github.com/xiaowei2025cqu23phy/dsh-desktop.git
+Set-Location dsh-desktop
+npm install
+npm start
 ```
 
-Type checking is split across three configs (main / renderer / PWA); `tsconfig.scripts.json` additionally runs a `checkJs` pass over `scripts/*.mjs`. CI runs on push and PR: three type checks + the scripts checkJs pass + build + ESLint + `npm test`.
+`npm start` builds the app and launches Electron. Development builds store desktop settings in `%APPDATA%\DeepSeek Harness Desktop-dev`. To isolate Harness data as well, set a separate `DSH_HOME` before running `npm start`.
 
-> The scripts checkJs pass only fails on errors under `scripts/`: those `.mjs` files `require` the compiled `dist/` output, and `dist/` is tsc's lossy emit (type assertions are erased), so `checkJs` findings there say nothing about the source — which the three configs above already cover in full. CI filters that noise out explicitly.
+### Build and test
 
-Debug switches:
+| Command | What it does |
+| --- | --- |
+| `npm run build` | Compiles the main process, preload scripts, renderer and phone client with TypeScript, bundles the PWA with esbuild and copies static assets into `dist/`. |
+| `npm run verify` | Runs three TypeScript checks, checkJs for `scripts/`, the build, ESLint and `npm test`. |
+| `npm test` | Runs 13 offline suites covering commands, protocol, settings, approvals, storage, budgets, the gateway and PWA. It skips the packaging check if there’s no packaged build. |
+| `npm run lint` | Runs ESLint on its own. |
+| `npm run smoke` | Tests the protocol with real Harness, a temporary `DSH_HOME` and a local mock model. |
+| `npm run test:settings` | Checks the official settings UI, all 12 panels, toggle synchronization and fallback behavior in an isolated Electron instance. |
+| `npm run pack` | Builds the Windows installer and ZIP in `release/`. Use `npm run pack:zip` for the ZIP alone or `npm run pack:portable` for a single portable EXE. |
 
-- `--remote-debugging-port=9222` enables CDP; inspect pages with `node scripts/cdp-eval.mjs '<expr>'`.
-- `--ss-debug` keeps the screensaver window open (disables idle-exit) for debugging.
-- `node scripts/mux-test.mjs <baseUrl>` end-to-end pipeline test (consumes a few model calls).
+Run `npm run build` before testing individual components. For the phone UI, `node scripts/check-ui.mjs` uses sample sessions. Add `--live` to test against real Harness and a local mock model.
 
-### Structure
+### Project layout
 
-```
-src/main/          main process
-  index.ts         entry (single-instance lock, /s screensaver arg, event hub, startup orchestration)
-  config.ts        config read/write and legacy-config migration (userData/config.json)
-  ipc.ts           IPC handler registration
-  harness.ts       process launch, URL parsing, readiness and restart
-  client.ts        HTTP RPC client (POST /api/<method> + mux event stream)
-  rpc-protocol.ts  pinned RPC method and argument mapping
-  remote-mux.ts    WebSocket subscriptions and interaction responses
-  gateway.ts       LAN gateway (Bearer token, device pause/blacklist, RPC & file allowlists, SSE)
-  tls-cert.ts      self-signed X.509 generation (pure node:crypto, for the PWA offline shell)
-  remote-commands.ts  remote command processor (shared by QQ/TG/PWA: tasks, approvals, questions, sessions, schedules)
-  remote-util.ts   pure helpers for the above (unit-testable)
-  qq-bot.ts        QQ adapter (gate, button identity, push, diagnostics)
-  qq-commands.ts   QQ command parser (pure functions, unit-testable)
-  qq-onboard.ts    QQ scan-to-bind flow
-  telegram-bot.ts  Telegram adapter
-  models.ts        model catalog and default-model switching
-  settings-bundle.ts   web plugin installation and launch arguments
-  settings-bridge.ts   restricted bridge for the embedded web client
-  screensaver.ts   screensaver (idle detection, fullscreen window, system registration)
-  appearance.ts    per-surface wallpapers and the beads pixel filter
-  db.ts            SQLite local storage (activity/audit/task queue, legacy JSON migration)
-  event-hub.ts     mux event broadcast
-  notifications.ts tiered notifications and quiet hours
-  updater.ts       version check
-  diagnostics.ts   diagnostics collection
-  tray.ts / windows.ts  system tray and window management
-src/preload.ts     preload (IPC bridge; the renderer never touches Electron directly)
-src/renderer/      renderer (classic scripts, no bundler)
-  index.html       main window with a compact top bar, webview and settings drawer
-  main.ts          main-window logic
-  screensaver.html fullscreen screensaver (wallpaper + clock)
-src/remote/        phone PWA (served by the gateway)
-  index.html app.css  responsive glass interface
-  app.ts pairing.ts   session navigation and pairing
-  sessions.ts list.ts workspace groups, search and new conversations
-  chat.ts requests.ts streaming messages and inline requests
-  api.ts events.ts    gateway requests and SSE reconnection
-  sw.js               public shell cache
-  manifest.webmanifest + icons
-scripts/           build, smoke, e2e and offline test scripts
+| Directory | Contents |
+| --- | --- |
+| [src/main/](src/main/) | Electron main process, service management, protocol, gateway, bots and OS integration |
+| [src/renderer/](src/renderer/) | Top bar, embedded Web UI container, local settings drawer and screensaver |
+| [src/remote/](src/remote/) | Phone PWA, pairing, sessions, message streams, inline requests and offline shell |
+| [plugins/](plugins/) | Client plugin that adds Desktop to the Harness settings dialog |
+| [scripts/](scripts/) | Build and asset scripts, offline tests, protocol and UI integration tests, packaging checks |
+
+### Harness protocol
+
+The desktop app manages a single instance. Its default launch command pins the Harness version.
+
+```powershell
+npx --yes @deepseek-ai/dsh@0.3.0-rc.4 web --port 0 --no-open
 ```
 
-### Harness wire protocol
+To load the settings plugin for the main window, the app inserts `--patch` after `web` for that process only. The OS assigns the port. The app reads the loopback address and login token only from the child process’s startup output. It never scans ports or takes over another instance.
 
-The desktop targets `@deepseek-ai/dsh@0.3.0-rc.4`. A login token is exchanged for a cookie used in HTTP RPCs and the WebSocket handshake. History comes from `session/events`. Live updates use `session/follow` over `/api/remote.mux`. See the [Harness 0.3 contract](docs/HARNESS-0.3-CONTRACT.md) for parameters, frames, and the isolated test.
+The client exchanges the login token for a cookie used for `POST /api/<ns>/<method>` RPCs and the WebSocket handshake. It reads history via `session/events` and subscribes to `session/follow` over `/api/remote.mux` for live updates. See the [Harness 0.3 contract](docs/HARNESS-0.3-CONTRACT.md) and [compatibility notes](docs/COMPATIBILITY.md) (both in Chinese).
 
-## Known Limitations
+## Known limitations
 
-- Phone drafts are held in memory for the current connection. Disconnecting, closing or refreshing the page discards them.
-- The screensaver is purely visual (wallpaper + clock) and carries no interaction; watch what the agent is doing in the main Web UI or on the phone PWA.
-- System screensaver registration is Windows-only (registry-based; original settings are backed up before registering and restored on unregister); macOS/Linux use the built-in idle-detection mode instead.
-- The screensaver window follows system screensaver behavior (no auto-wake from sleep).
-- The PWA offline shell needs HTTPS plus a one-time certificate trust; changing network or adapter changes the LAN IP and requires trusting the new certificate.
+- **Phone access requires the PC to be online.** Locking the PC or putting it to sleep pauses the gateway by default. Resume access from the tray or Mobile access panel after unlocking. Webhooks pause with it.
+- **Only the interface works offline.** Caching the PWA shell requires HTTPS trusted by the browser. Messages and approvals require a connection. Unsent drafts live in memory and disappear when you disconnect, refresh or close the page.
+- **Budgets are estimates.** The app reads a limited amount of history and lets tasks start if it can’t calculate usage. Reaching a limit leaves running tasks alone and does not block messages sent directly in the Web UI or phone chat. Check your provider’s bill for actual charges.
+
+## License
+
+A [custom license](LICENSE) covers the original code in this project.
+
+- **No commercial use.** The default terms prohibit commercial use of derivative works. The license lists exceptions for DeepSeek AI, the author, relevant project contributors and parties with the author’s express written permission.
+- **Source publication required.** If you create a derivative work, publish the modified source through an equally accessible public channel and keep the same license terms.
+- **Broader permissions.** The author may grant different terms, including commercial use, to specific individuals or organizations. Only the scope explicitly authorized in writing applies.
+
+Redistributions must retain the full license, copyright notice and the third-party notices below. Third-party components retain their own licenses. Release packages include `LICENSE` and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) under `resources/`.
 
 ## Credits
 
-| Project | Contribution | License |
-|---|---|---|
-| [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | Core agent runtime and Web UI; this desktop app implements its HTTP RPC protocol directly | MIT |
-| [tencent-connect/qqbot-nodejs](https://github.com/tencent-connect/qqbot-nodejs) | QQ Open Platform bot SDK (WebSocket gateway, messages) for the QQ channel | MIT |
-| [tencent-connect](https://github.com/tencent-connect) org repos (bot-docs, botpy, …) | QQ Open Platform API and interaction docs | Their own licenses |
-| [node-qrcode](https://github.com/soldair/node-qrcode) | QR code generation for phone pairing | MIT |
-| [Electron](https://github.com/electron/electron) | Desktop application framework | MIT |
-| [electron-builder](https://github.com/electron-userland/electron-builder) | Application packaging | MIT |
+Thank you to the maintainers of these projects and everyone who tested the app, reported issues or improved the documentation.
 
-Thanks to the DeepSeek Harness community and everyone who provided feedback during testing. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the full third-party component and license list (including transitive dependencies); a copy ships inside every release package.
-
-### Acknowledgements
-
-This project stands on the shoulders of many excellent open-source projects. Special thanks to:
-
-| Project | Contribution |
-|---|---|
-| [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | The core agent engine and the HTTP RPC / event-stream protocol that the desktop app, phone PWA and bot channels are all built on |
-| [tencent-connect/qqbot-nodejs](https://github.com/tencent-connect/qqbot-nodejs) | QQ Open Platform bot Node SDK: WebSocket gateway, messaging, proactive push (48h window) and inline-keyboard approval buttons |
-| [tencent-connect/qqbot-agent-sdk](https://github.com/tencent-connect/qqbot-agent-sdk) | Reference implementation of scan-to-configure onboarding (`create_bind_task` / AES-GCM credential decryption) and approval inline keyboards |
-| [tencent-connect/dsh-qqbot](https://github.com/tencent-connect/dsh-qqbot) | The official QQ×DSH plugin: design reference for command sets, session mapping and event presentation |
-| [Electron](https://github.com/electron/electron) & [electron-builder](https://github.com/electron-userland/electron-builder) | Desktop shell and packaging |
-| [node-qrcode](https://github.com/soldair/node-qrcode) | QR generation for phone pairing and QQ scan login |
-
-QQ bot protocol details follow the [QQ Open Platform API v2](https://bot.q.qq.com/wiki/develop/api-v2/) and the [Agent QQBot guide](https://bot.q.qq.com/wiki/agent-qqbot/).
-
-If you maintain any of these projects — thank you for making this possible 🙏
+| Project | Role | Copyright and license |
+| --- | --- | --- |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | Agent runtime, official Web UI and protocol | © 2025–2026 DeepSeek AI · MIT |
+| [qqbot-nodejs](https://github.com/tencent-connect/qqbot-nodejs) | QQ bot messaging | © Tencent · MIT |
+| [qqbot-agent-sdk](https://github.com/tencent-connect/qqbot-agent-sdk) and [dsh-qqbot](https://github.com/tencent-connect/dsh-qqbot) | Design references for QR pairing, bot actions and commands | © Tencent · MIT |
+| [Electron](https://github.com/electron/electron) and [electron-builder](https://github.com/electron-userland/electron-builder) | Desktop runtime and packaging | © Contributors to each project · MIT |
+| [node-qrcode](https://github.com/soldair/node-qrcode) | QR codes for phone pairing and QQ sign-in | © 2011 Ryan Day · MIT |
+| [ws](https://github.com/websockets/ws) | WebSocket clients for Harness and QQ | MIT. See [third-party notices](THIRD_PARTY_NOTICES.md) for copyright details. |
 
 ## Support
 
-Found it useful? Join the beta group for feedback and feature requests, or buy the author a coffee ☕
+When reporting a problem on [GitHub Issues](https://github.com/xiaowei2025cqu23phy/dsh-desktop/issues), include steps to reproduce it and your desktop app and Node.js versions. Hide any keys, tokens and QR codes in screenshots.
 
-| Beta group (QQ) | WeChat reward |
-|---|---|
-| ![QQ group](assets/support/qq-group.jpg) | ![WeChat reward](assets/support/wechat-reward.jpg) |
-
-Inside the group you can try the [QQ bot](docs/USAGE.md) directly — remote control, approvals and proactive reports. If this project is useful to you, a ⭐ on GitHub helps others find it.
+[Join the QQ beta group](assets/support/qq-group.jpg) · [Support the author via WeChat](assets/support/wechat-reward.jpg)

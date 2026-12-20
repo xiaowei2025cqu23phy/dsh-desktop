@@ -180,8 +180,8 @@ Then use it in automations/scripts: `service: rest_command.dsh_command` with `co
 - 控制权在桌面端:可一键**暂停**全部连接(立即断开已建立的连接)、对单个设备**暂停/拉黑**(被拉黑或已暂停的设备令牌正确也拒绝),锁屏/睡眠自动暂停(可在设置关闭)。
 - 设备身份取客户端自报的 `x-dsh-device`:脚本请求不带该头,因此**按设备暂停/拉黑只对如实上报标识的客户端(手机 PWA)生效**;要立即切断脚本来源,请用「重新生成访问令牌」或「暂停全部连接」。
 - **监听地址**:默认 0.0.0.0 会同时监听 VPN/虚拟网卡等所有接口;只用一张网卡时建议改为「仅当前局域网 IP」(换网络后需重新启用)。
-- 建议仅在可信局域网使用;如需公网接入,请通过 VPN/隧道并保持令牌强度。
-- Webhook 端点与手机 PWA 共用同一端口与令牌,关闭「远程访问」即同时关闭。
+- 仅在可信局域网使用。不要通过端口转发或隧道把网关暴露到公网。
+- Webhook 与手机 PWA 共用端口和令牌。暂停、到期或关闭手机访问时，Webhook 也会停止服务。默认情况下，锁屏或睡眠后需在电脑端手动恢复。
 
 **English**
 - The token equals control of your PC — never leak it; regenerate it anytime in **Settings → Desktop → Mobile access (PWA)** (the old one stops working immediately).
@@ -190,5 +190,5 @@ Then use it in automations/scripts: `service: rest_command.dsh_command` with `co
 - Control stays on the desktop: **pause every connection** at once (established connections drop immediately), pause/blacklist an individual device (a paused or blacklisted device is rejected even with a valid token), auto-pause on lock/sleep (can be disabled in settings).
 - Device identity comes from the client-reported `x-dsh-device` header: scripts don't send it, so **per-device pause/blacklist covers clients that report an identity (the phone PWA)**. To cut off a script source immediately, **regenerate the access token** or pause every connection.
 - **Bind address**: the default 0.0.0.0 also listens on VPN and virtual adapters; on a single-NIC machine, bind to the current LAN IP instead (re-enable after switching networks).
-- Use it on trusted LANs only; for internet access, go through a VPN/tunnel and keep the token strong.
-- The Webhook endpoint shares the port and token with the phone PWA; disabling "Remote Access" disables both.
+- Use a trusted LAN only. Keep the gateway off the public internet, including through port forwarding and tunnels.
+- Webhooks share the phone gateway’s port and token. They stop working when mobile access pauses, expires or is turned off. By default, you need to resume access on the PC after locking it or putting it to sleep.
