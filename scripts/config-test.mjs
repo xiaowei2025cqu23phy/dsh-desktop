@@ -88,6 +88,14 @@ try {
   assert.equal(store.get().harness.launchToken, undefined)
   assert.deepEqual(store.get().scheduledTasks, [])
   assert.equal(store.get().appearance.window.path, 'legacy.png')
+  // 已写好临时文件但最后一次原子替换失败时，仍不能覆盖唯一可读备份。
+  rmSync(file)
+  mkdirSync(file)
+  try {
+    assert.throws(() => store.update('window', { width: 1600 }), /未保存/)
+    assert.equal(store.get().window.width, 1701)
+    assert.equal(json(backup).window.width, 1701)
+  } finally { rmSync(file, { recursive: true, force: true }) }
   store.update('window', { width: 1600 })
   assert.equal(json(file).window.width, 1600)
   assert.equal(json(backup).window.width, 1701)
@@ -97,6 +105,13 @@ try {
   store.update('window', { width: 1601 })
   store.update('window', { width: 1602 })
   assert.equal(json(backup).window.width, 1601)
+  mkdirSync(backup + '.tmp')
+  try {
+    assert.throws(() => store.update('window', { width: 1705 }), /未保存/)
+    assert.equal(store.get().window.width, 1602)
+    assert.equal(json(file).window.width, 1602)
+    assert.equal(json(backup).window.width, 1601)
+  } finally { rmSync(backup + '.tmp', { recursive: true, force: true }) }
   // 运行期间主文件损坏也不能把坏字节轮换进 .bak。
   writeFileSync(file, '{')
   store.update('window', { width: 1603 })

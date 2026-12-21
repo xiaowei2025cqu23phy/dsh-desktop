@@ -24,11 +24,13 @@ function runIsolated() {
     for (const path of [home, data, cwd]) mkdirSync(path)
     const bin = process.env.DSH_DESKTOP_DSH_BIN
     const bare = process.argv.includes('--without-patch')
+    const repair = process.argv.includes('--repair-on-start')
+    if (repair) assert.ok(bin, '--repair-on-start 需要本地 DSH_DESKTOP_DSH_BIN')
     if (bare) assert.ok(bin, '--without-patch 需要 DSH_DESKTOP_DSH_BIN')
     // 额外的 Node 参数使该自定义命令走真实的无补丁路径。
     const command = bin ? `"${process.execPath}" ${bare ? '--no-warnings ' : ''}"${resolve(bin)}" web --port 0 --no-open` : undefined
     writeFileSync(join(data, 'config.json'), JSON.stringify({
-      harness: { command, cwd, dshHome: home, autoStart: true, restartOnCrash: false },
+      harness: { command: repair ? '--port 0 --no-open' : command, cwd, dshHome: home, autoStart: true, restartOnCrash: false },
       remote: { enabled: false }, updater: { autoCheck: false },
       appearance: { window: { path: join(root, 'assets/icon.png') }, mask: 0.55 },
     }))
@@ -41,6 +43,7 @@ function runIsolated() {
       DSH_TEST_SCREENSHOTS: process.env.DSH_TEST_SCREENSHOTS ?? '',
       DSH_TEST_ASAR: process.env.DSH_DESKTOP_TEST_ASAR ? resolve(process.env.DSH_DESKTOP_TEST_ASAR) : '',
       DSH_TEST_DIRECT: bin ? process.version : '', DSH_TEST_BARE: bare ? '1' : '',
+      DSH_TEST_REPAIR: repair ? command : '',
       USERPROFILE: dir, HOME: dir, APPDATA: dir, LOCALAPPDATA: dir, TEMP: dir, TMP: dir, TMPDIR: dir,
     })
     const result = spawnSync(String(require('electron')), [filename], {
@@ -112,6 +115,28 @@ async function exercise(app, dir) {
   const visible = id => desktop(`document.getElementById('${id}').checkVisibility({ visibilityProperty: true })`)
   const section = 'document.querySelector(".dsh-desktop-settings")'
   try {
+    if (process.env.DSH_TEST_REPAIR) {
+      await until('无效配置仍可打开服务设置', async () => host && !host.isLoading() && await visible('btn-service'))
+      const startup = await desktop('window.dshDesktop.harness.getStatus()')
+      assert.equal(startup.state, 'idle')
+      assert.equal(startup.pid, null)
+      await click('btn-service')
+      await until('显示原始命令供修复', () => desktop("document.getElementById('cfg-command').value === '--port 0 --no-open'"))
+      assert.equal(await desktop("document.getElementById('cfg-autostart').checked"), false)
+      await desktop(`(() => {
+        const field = document.getElementById('cfg-command')
+        field.value = ${JSON.stringify(process.env.DSH_TEST_REPAIR)}
+        field.dispatchEvent(new Event('change'))
+      })()`)
+      await until('修复命令成功写盘', () => desktop("document.getElementById('cfg-status').textContent.includes('已保存')"))
+      const stored = JSON.parse(readFileSync(join(app.getPath('userData'), 'config.json'), 'utf8'))
+      assert.equal(stored.harness.repairCommand, undefined)
+      assert.equal(stored.harness.autoStart, false)
+      assert.equal((await desktop('window.dshDesktop.harness.getStatus()')).pid, null)
+      await click('btn-restart')
+      await click('btn-drawer-close')
+      console.log('✓ 启动时坏命令未运行，直接打开本地抽屉修复后手动启动')
+    }
     await until('内嵌 Harness 页面', async () => {
       if (!host || host.isLoading()) return false
       const status = await desktop('window.dshDesktop?.harness.getStatus()')
