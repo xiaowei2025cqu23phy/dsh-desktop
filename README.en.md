@@ -131,10 +131,12 @@ Set daily and monthly limits in yuan and adjust the cost multiplier as needed. A
 
 At the limit, you can choose to receive a warning or block new tasks from starting. Blocking applies to tasks submitted through bots or webhooks, as well as tasks queued or scheduled by the desktop app.
 
+The app combines recent history and live usage per session. Each check reads up to 20 recent messages in each of up to 12 sessions. Reports flag partial coverage when history is truncated, unavailable or missing sequence numbers needed to identify duplicates. The app reads history again after a restart.
+
 ### Service and maintenance
 
 - **Harness service** starts with the app on a port assigned by the OS and restarts after a crash. Change the working directory or `DSH_HOME`, read the logs or restart the service here.
-- **Backup and restore** shares only window size, wallpaper mask, idle screensaver, notification and update preferences. Normal imports use the same list. Keep local backups private. They may contain paths, commands, tasks, chat IDs and workspace notes. Only restore trusted local backups because commands and scheduled tasks may run. Both imports preserve current credentials, access permissions and system screensaver backups. Manual backups omit the gateway token, QQ AppSecret and Telegram token. Back up sessions and wallpaper files separately.
+- **Backup and restore** shares only window size, wallpaper mask, idle screensaver, notification and update preferences. Normal imports use the same list. Keep local backups private. They may contain paths, commands, tasks and chat IDs. The app ignores legacy workspace notes when loading settings and removes them from the configuration on the next save. Only restore trusted local backups because commands and scheduled tasks may run. Both imports preserve current credentials, access permissions and system screensaver backups. Manual backups omit the gateway token, QQ AppSecret and Telegram token. Back up sessions and wallpaper files separately.
 - **Diagnostics and support** shows the external Node version, launch method, data directory and settings fallback reason in a redacted report. Review hostnames, paths, network addresses and log entries before sharing it.
 - **Software updates** checks GitHub Releases at startup or on demand. When an update is available, open the download page to install it yourself.
 

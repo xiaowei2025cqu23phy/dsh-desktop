@@ -24,6 +24,7 @@ execFileSync(node, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json'
 const { HarnessManager } = require('../dist/main/harness.js')
 const { HARNESS_COMMAND, HARNESS_VERSION } = require('../dist/main/rpc-protocol.js')
 const { EventHub } = require('../dist/main/event-hub.js')
+const { LocalDb } = require('../dist/main/db.js')
 const { ModelManager } = require('../dist/main/models.js')
 const { RemoteCommandProcessor } = require('../dist/main/remote-commands.js')
 const { RemoteGateway } = require('../dist/main/gateway.js')
@@ -356,6 +357,50 @@ try {
   console.log('✓ 重启后旧客户端失效、新令牌登录、会话持久化与订阅恢复')
   const reloaded = new ModelManager(() => fresh)
   assert.deepEqual((await reloaded.models()).default, selection)
+  // 只在隔离的测试模型与 SQLite 上验证任务链。第二次提交在到达服务前明确拒绝。
+  nextReply = 'text'
+  const db = new LocalDb(temp)
+  const stored = {}
+  const taskConfig = {
+    get: () => stored,
+    update: (key, value) => { stored[key] = value },
+    taskQueue: () => db.taskQueue(),
+    upsertTaskQueueEntry: entry => db.upsertTaskQueueEntry(entry),
+  }
+  const submissions = []
+  const taskHarness = { client: () => ({
+    async rpc(method, payload) {
+      if (method === 'session.prompt') {
+        submissions.push(payload.content[0].text)
+        if (submissions.length === 2) throw new Error('测试拒绝提交')
+      }
+      return fresh.rpc(method, payload)
+    },
+  }) }
+  let tasks = new RemoteCommandProcessor(taskHarness, taskConfig)
+  const unsubscribe = hub.subscribe(frame => tasks.handleInteractionFrame(frame))
+  try {
+    const owner = { channel: 'webhook', userId: 'client' }
+    const run = text => tasks.handleText(owner.channel, owner.userId, '任务 ' + text)
+    assert.match(await run('A'), /任务已启动/)
+    const a = await until('首个任务收尾', () => db.taskQueue().find(row => row.status === 'completed'), 60000)
+    assert.match(await run('B'), /测试拒绝提交/)
+    const b = db.taskQueue().find(row => row.status === 'failed')
+    assert.ok(b && b.id !== a.id && b.sessionId === a.sessionId && b.nextAttemptAt !== null)
+    db.upsertTaskQueueEntry({ ...b, nextAttemptAt: Date.now() - 1 })
+    tasks = new RemoteCommandProcessor(taskHarness, taskConfig)
+    tasks.recoverQueue()
+    await tasks.tickQueue()
+    await until('重试任务收尾', () => db.taskQueue().find(row => row.id === b.id && row.status === 'completed'), 60000)
+    assert.deepEqual(submissions, ['A', 'B', 'B'])
+    const usage = await tasks.usageReport(owner)
+    assert.equal(usage.tokens.input, 14, '两个回合的历史与实时帧不能丢失或重复')
+    assert.equal(usage.tokens.output, 4)
+    console.log('✓ 同会话 A、B、B 重试，重建处理器后真实回合收尾，历史与实时用量合并')
+  } finally {
+    unsubscribe()
+    db.close()
+  }
   await fresh.rpc('settings.mutate', { ns: 'llm-pi-ai', ops: [{ op: 'unset', path: ['providers', selection.provider] }] })
   assert.ok(!(await reloaded.models()).groups.some(group => group.id === selection.provider))
   console.log('✓ 默认模型持久化，settings/mutate 移除测试供应商')

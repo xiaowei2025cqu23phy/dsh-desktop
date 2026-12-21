@@ -30,6 +30,7 @@ function makeHarness(log) {
         async rpc(method, payload) {
           log.push(['rpc', method, payload])
           if (method === 'workspace.list') return { items: [{ workspaceId: 'w1', title: 'ws1', path: 'D:/x' }] }
+          if (method === 'session.list') return { items: Array.from({ length: sessionCounter }, (_, i) => ({ sessionId: `session-test-${i + 1}` })) }
           if (method === 'session.create') return { sessionId: `session-test-${++sessionCounter}` }
           return {}
         },
@@ -61,7 +62,6 @@ function makeQueueConfig() {
       store.taskQueue = [entry, ...store.taskQueue.filter((item) => item.id !== entry.id)].slice(0, 200)
     },
     appendAudit: () => {},
-    memory: () => ({ enabled: false, summary: '', conventions: '', commands: '', notes: '', updatedAt: 0 }),
   }
 }
 
@@ -141,15 +141,17 @@ function turnEnd(processor, sessionId, kind, extra = {}) {
   await processor.handleText('telegram', '42', '任务 连败', undefined)
 
   turnEnd(processor, 'session-test-1', 'error', { message: 'e1' }) // attempts 2
+  turnEnd(processor, 'session-test-1', 'error', { message: '重复帧' })
+  check('重复结束帧不消耗尝试次数', config.taskQueue()[0].attempts, 2)
+  await processor.retryQueueEntry(config.taskQueue()[0].id)
   turnEnd(processor, 'session-test-1', 'error', { message: 'e2' }) // attempts 3
   let queue = config.taskQueue()
   check('二次失败尝试 3', queue[0].attempts, 3)
   check('二次失败退避 60s', queue[0].nextAttemptAt, queue[0].updatedAt + 60_000)
 
+  await processor.retryQueueEntry(queue[0].id)
+  check('含首次共执行三次', log.filter(([, method]) => method === 'session.prompt').length, 3)
   turnEnd(processor, 'session-test-1', 'error', { message: 'e3' }) // attempts 4,超过上限
-  queue = config.taskQueue()
-  check('三次失败后超过上限', queue[0].attempts, 4)
-  check('达到上限后不再退避', queue[0].nextAttemptAt, null)
   queue = config.taskQueue()
   check('三次失败后达到上限', queue[0].attempts, 4)
   check('达到上限后不再退避', queue[0].nextAttemptAt, null)
@@ -184,7 +186,7 @@ function turnEnd(processor, sessionId, kind, extra = {}) {
   turnEnd(processor, 'session-test-1', 'error', { message: '又失败' })
   const cancelReply = await processor.cancelQueueEntry(id)
   check('取消返回', cancelReply.includes('已取消'), true)
-  check('取消调用 session.cancel', log.filter(([kind, method]) => kind === 'rpc' && method === 'session.cancel').length, 1)
+  check('取消失败行不再停止可能已复用的会话', log.filter(([kind, method]) => kind === 'rpc' && method === 'session.cancel').length, 0)
   check('取消后状态 cancelled', config.taskQueue()[0].status, 'cancelled')
 }
 
@@ -260,12 +262,12 @@ function turnEnd(processor, sessionId, kind, extra = {}) {
   queue = config.taskQueue()
   const second2 = queue.find((item) => item.description === '第二个')
   check('排队任务转 running', second2.status, 'running')
-  check('排队任务关联会话', second2.sessionId, 'session-test-2')
-  check('排队任务创建会话', log.filter(([kind, method]) => kind === 'rpc' && method === 'session.create').length, 2)
+  check('排队任务复用可用的默认会话', second2.sessionId, 'session-test-1')
+  check('排队任务不重复创建会话', log.filter(([kind, method]) => kind === 'rpc' && method === 'session.create').length, 1)
   check('排队任务已 prompt', log.filter(([kind, method]) => kind === 'rpc' && method === 'session.prompt').length, 2)
 
   // 第二个任务完成 → 队列全部结束。
-  turnEnd(processor, 'session-test-2', 'done')
+  turnEnd(processor, 'session-test-1', 'done')
   await new Promise((resolve) => setTimeout(resolve, 50))
   queue = config.taskQueue()
   check('两个任务都 completed', queue.every((item) => item.status === 'completed'), true)
@@ -301,6 +303,7 @@ function turnEnd(processor, sessionId, kind, extra = {}) {
           log.push(['rpc', method, payload])
           if (method === 'workspace.list') return { items: [{ workspaceId: 'w1', title: 'ws1', path: 'D:/x' }] }
           if (method === 'session.create') return { sessionId: `session-drain-${++n}` }
+          if (method === 'session.list') return { items: [{ sessionId: 'session-drain-1' }] }
           if (method === 'session.prompt') throw new Error('harness 重启中')
           return {}
         },
@@ -352,11 +355,12 @@ function turnEnd(processor, sessionId, kind, extra = {}) {
   check('启动失败二次退避 60s', row.nextAttemptAt - before2 >= 60_000, true)
   check('启动失败二次退避不足 3 倍', row.nextAttemptAt - before2 < 90_000, true)
 
-  // 第三轮:已达 maxAttempts,不再排退避,且待重试时间被清空。
+  // 第三轮:执行已安排的最后一次尝试，失败后不再退避。
   config.upsertTaskQueueEntry({ ...row, status: 'failed', nextAttemptAt: Date.now() - 1000 })
   await processor.tickQueue()
   row = config.taskQueue().find((item) => item.id === 'queue-drain-1')
-  check('超过上限后尝试次数不再增长', row.attempts, 3)
+  check('排队任务共尝试三次', log.filter(([, method]) => method === 'session.prompt').length, 3)
+  check('第三次失败后不再执行第四次', row.attempts, 4)
   check('超过上限后清空待重试时间', row.nextAttemptAt, null)
 }
 

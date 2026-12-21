@@ -174,6 +174,14 @@ const harness = { client: () => ({}), status: () => ({ state: 'stopped' }), base
     console.log('✓ F1 无效审批值不会向上游发送应答')
 
     const data = config.get()
+    Object.assign(data, { workspaceMemories: { demo: { enabled: true, notes: '旧笔记' } } })
+    const legacy = await request('/api/action', {
+      method: 'POST', headers: headers('B'), body: JSON.stringify({ action: 'memory.getAll' }),
+    })
+    assert.equal(legacy.status, 200)
+    assert.deepEqual(await legacy.json(), { ok: true, items: {} })
+    console.log('✓ F2 旧版网关查询保留响应结构，且不返回工作区记忆')
+
     data.chatSessions = { sample: { label: '(纯对话) test', sessionId: 'private-session' } }
     data.appearance.window.path = resolve('assets/icon.png')
     for (const url of ['/wallpaper', '/api/info', '/api/wallpapers']) {

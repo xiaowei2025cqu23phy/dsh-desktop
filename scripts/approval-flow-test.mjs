@@ -23,6 +23,7 @@ function check(name, actual, expected) {
 }
 
 function makeHarness(log) {
+  const sessions = []
   return {
     client() {
       return {
@@ -31,7 +32,12 @@ function makeHarness(log) {
           if (method === 'workspace.list') {
             return { items: [{ workspaceId: 'w1', title: 'ws1', path: 'D:/x' }] }
           }
-          if (method === 'session.create') return { sessionId: 'session-test-1' }
+          if (method === 'session.list') return { items: sessions }
+          if (method === 'session.create') {
+            const session = { sessionId: `session-test-${sessions.length + 1}` }
+            sessions.push(session)
+            return session
+          }
           return {}
         },
         async respond(rpcId, result) {
@@ -213,7 +219,8 @@ function makeHarness(log) {
   })
   check('汇报-默认关闭不推送', pushes.length, 0)
   processor.setReport('telegram', true)
-  // 完成
+  // 前一任务已收尾，新的完成或失败事件需要有对应的新任务。
+  await processor.handleText('telegram', '42', '任务 第二个', undefined)
   processor.handleInteractionFrame({
     type: 'server-request', rpcId: 'r-t2', method: 'session/event',
     payload: { sessionId: 'session-test-1', event: { type: 'turn/end', data: { reason: { kind: 'ok' } } } },
@@ -222,6 +229,7 @@ function makeHarness(log) {
   check('汇报-完成文本', pushes[0][2].includes('任务完成'), true)
   // 失败
   pushes.length = 0
+  await processor.handleText('telegram', '42', '任务 第三个', undefined)
   processor.handleInteractionFrame({
     type: 'server-request', rpcId: 'r-t3', method: 'session/event',
     payload: { sessionId: 'session-test-1', event: { type: 'turn/end', data: { reason: { kind: 'error', error: { message: '磁盘满了' } } } } },
@@ -288,8 +296,9 @@ function makeHarness(log) {
   processor.handleInteractionFrame(frame('r-d2', { kind: 'ok' }))
   processor.handleInteractionFrame(frame('r-d3', { kind: 'ok' }))
   check('汇报-三轮只推一次', pushes.length, 1)
-  // 失败不合并到完成的去重窗口,但同失败也去重
+  // 同一描述的新任务可独立失败，重复的结束帧仍然只汇报一次。
   pushes.length = 0
+  await processor.handleText('qq', 'u-dedupe', '任务 干活', undefined)
   processor.handleInteractionFrame(frame('r-d4', { kind: 'error', error: { message: 'boom' } }))
   processor.handleInteractionFrame(frame('r-d5', { kind: 'error', error: { message: 'boom' } }))
   check('汇报-失败两次只推一次', pushes.length, 1)
@@ -383,8 +392,8 @@ function makeHarness(log) {
   log.length = 0
   await processor.handleText('telegram', '42', '任务 写报告', undefined)
   const taskPrompt = log.find(([kind, m, p]) => kind === 'rpc' && m === 'session.prompt')
-  check('任务注入助手提示词', taskPrompt[2].content[0].text.includes('助手提示'), false)
-  check('任务模式透传原文', taskPrompt[2].content[0].text.includes('写报告'), true)
+  check('纯对话和任务使用独立会话', taskPrompt[2].sessionId !== chatPrompt[2].sessionId, true)
+  check('任务模式透传原文，不附加助手提示或工作区记忆', taskPrompt[2].content[0].text, '写报告')
   // 对话会话持久化:新实例恢复同一会话
   const processor2 = new RemoteCommandProcessor(makeHarness([]), fakeConfig)
   const reply2 = await processor2.handleText('telegram', '42', '继续聊', undefined)
@@ -439,9 +448,9 @@ function makeHarness(log) {
   })
   await processor.handleText('qq', 'u-stream', '进入', { scope: 'c2c', targetId: 'OPENID_STREAM' })
   await processor.handleText('qq', 'u-stream', '讲个笑话', { scope: 'c2c', targetId: 'OPENID_STREAM' })
-  const frame = (rpcId, event) => ({
+  const frame = (rpcId, event, sessionId = 'session-test-1') => ({
     type: 'server-request', rpcId, method: 'session/event',
-    payload: { sessionId: 'session-test-1', event },
+    payload: { sessionId, event },
   })
   processor.handleInteractionFrame(frame('r-s1', { type: 'assistant/chunk', data: { chunk: { type: 'text-delta', text: '哈' } } }))
   processor.handleInteractionFrame(frame('r-s2', { type: 'assistant/chunk', data: { chunk: { type: 'text-delta', text: '哈' } } }))
@@ -451,12 +460,15 @@ function makeHarness(log) {
   check('流式-回合结束回调', ends.length === 1, true)
   // 群/无 sink:走整段缓冲推送
   const pushes = []
-  const p2 = new RemoteCommandProcessor(makeHarness([]))
+  const groupLog = []
+  const p2 = new RemoteCommandProcessor(makeHarness(groupLog))
   p2.setPush((channel, userId, text) => pushes.push([channel, userId, text]))
   await p2.handleText('qq', 'u-group', '进入', undefined)
   await p2.handleText('qq', 'u-group', '大家好', { scope: 'group', targetId: 'GROUP_X' })
-  p2.handleInteractionFrame(frame('r-s5', { type: 'assistant/chunk', data: { chunk: { type: 'text-delta', text: '大家好呀' } } }))
-  p2.handleInteractionFrame(frame('r-s6', { type: 'turn/end', data: { reason: { kind: 'ok' } } }))
+  const groupId = groupLog.find(([, method]) => method === 'session.prompt')[2].sessionId
+  check('群场景-独立于先前的私聊会话', groupId, 'session-test-2')
+  p2.handleInteractionFrame(frame('r-s5', { type: 'assistant/chunk', data: { chunk: { type: 'text-delta', text: '大家好呀' } } }, groupId))
+  p2.handleInteractionFrame(frame('r-s6', { type: 'turn/end', data: { reason: { kind: 'ok' } } }, groupId))
   check('群场景-整段缓冲推送', pushes.length === 1 && pushes[0][2].includes('大家好呀'), true)
 }
 

@@ -1119,7 +1119,8 @@ export class RemoteGateway {
       return
     }
     if (body.action === 'memory.getAll') {
-      this.json(res, 200, { ok: true, items: this.config.get().workspaceMemories ?? {} })
+      // 保留旧客户端的响应格式；工作区记忆已停用。
+      this.json(res, 200, { ok: true, items: {} })
       return
     }
     if (body.action === 'diagnostics.get') {

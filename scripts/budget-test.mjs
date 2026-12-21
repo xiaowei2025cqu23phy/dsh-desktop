@@ -86,7 +86,6 @@ function makeConfig(usage) {
       store.activities = [activity, ...store.activities.filter((item) => item.id !== activity.id)]
     },
     appendAudit: () => {},
-    memory: () => ({ enabled: false, summary: '', conventions: '', commands: '', notes: '', updatedAt: 0 }),
   }
 }
 
@@ -257,7 +256,7 @@ const rpcMethods = (log) => log.filter(([kind]) => kind === 'rpc').map(([, metho
   emit(processor, 'turn/end', {})
   await new Promise(resolve => setImmediate(resolve))
   check('回合结束自动提醒且同会话昨日用量已排除', notices.length, 1)
-  check('每个回合只需一次全量会话查询', rpcMethods(log), ['session.list'])
+  check('每个回合只需一次全量会话查询，并回读一次同会话历史', rpcMethods(log), ['session.list', 'session.history'])
   const other = { channel: 'telegram', userId: 'other' }
   check('个人查询不会使用全局缓存', (await processor.usageReport(other)).tokens.total, 0)
   checkMoney('个人查询不覆盖全局预算', (await processor.usageReport()).budget.daily.spent, 8)
@@ -269,6 +268,188 @@ const rpcMethods = (log) => log.filter(([kind]) => kind === 'rpc').map(([, metho
   const report = await processor.usageReport()
   checkMoney('实时帧与最终消息同时带用量只计算一次', report.budget.daily.spent, 12)
   check('新回合结束刷新拦截判定', report.budget.blocked, true)
+}
+
+// E5 同一会话的历史和实时事件可以重叠，按持久序号去重。历史读失败也不能冲掉已读基数。
+{
+  const sessionId = 'session-usage'
+  const time = Date.now()
+  const header = (seq, model) => ({ type: 'request/header', seq, time, data: { header: { config: { provider: 'p', model } } } })
+  const message = (seq, inputTokens) => ({ type: 'assistant/message', seq, time, data: { usage: { inputTokens } } })
+  const events = [header(1, 'one'), message(2, 90)]
+  const sessions = [{ sessionId, updatedAt: time }]
+  let unavailable = false
+  let hasMore = false
+  const config = makeConfig({ ...PRICES, dailyBudget: 100, monthlyBudget: 100, onExceed: 'block' })
+  const harness = { client: () => ({
+    async rpc(method) {
+      if (method === 'session.list') return { items: sessions }
+      if (method === 'session.create') return { sessionId }
+      if (method === 'session.history') {
+        if (unavailable) throw new Error('模拟历史暂时不可用')
+        return { hasMore, events: events.map(event => ({ event })) }
+      }
+      return {}
+    },
+  }) }
+  const processor = new RemoteCommandProcessor(harness, config)
+  const emit = event => processor.handleInteractionFrame({
+    type: 'server-request', rpcId: 'test', method: 'session/event', payload: { sessionId, event },
+  })
+  const refresh = () => { processor.invalidateUsageReport(); return processor.usageReport() }
+  const base = await refresh()
+  check('E5 历史基数 90', base.tokens.input, 90)
+  check('E5 历史完整时不标部分统计', base.partial, false)
+  emit(header(3, 'two'))
+  emit(message(4, 10))
+  const combined = await processor.usageReport()
+  check('E5 90 历史 + 10 实时 = 100', combined.tokens.input, 100)
+  checkMoney('E5 月度预算沿用同一统计', combined.budget.monthly.spent, 100)
+  check('E5 合计达到日限额后闸门拦截', combined.budget.blocked, true)
+  check('E5 旧模型与新模型分别累计', combined.byModel.map(m => [m.model, m.input, m.calls]), [['one', 90, 1], ['two', 10, 1]])
+  events.push(header(3, 'two'), message(4, 10))
+  emit(message(4, 10))
+  check('E5 重复实时包和重叠历史都不重复累计', (await refresh()).tokens.input, 100)
+  unavailable = true
+  const partial = await refresh()
+  check('E5 历史暂不可用仍保留已知用量', partial.tokens.input, 100)
+  check('E5 历史失败返回部分统计标记', partial.partial, true)
+  unavailable = false
+  events.splice(0, 2)
+  hasMore = true
+  const short = await refresh()
+  check('E5 历史翻出最近一页仍保留基数', short.tokens.input, 100)
+  check('E5 有未读历史时标明部分统计', short.partial, true)
+  events.shift()
+  const noHeader = await refresh()
+  check('E5 翻页丢失模型头，同一序号不在未知模型重算', noHeader.tokens.input, 100)
+  check('E5 月度金额不受截断历史重叠影响', noHeader.budget.monthly.spent, 100)
+  sessions.length = 0
+  const missing = await refresh()
+  check('E5 本轮目录缺少已计费会话时保留同日下限', missing.tokens.input, 100)
+  check('E5 目录不全时月度累计也保留', missing.budget.monthly.spent, 100)
+  check('E5 目录不全时明确标部分统计', missing.partial, true)
+  sessions.push({ sessionId, updatedAt: time })
+  const another = new RemoteCommandProcessor(harness, config)
+  await another.handleText('telegram', '42', '任务 示例')
+  check('E5 机器人用量显示部分统计', (await another.handleText('telegram', '42', '用量')).includes('部分统计'), true)
+}
+
+// E5 旧记录可能没有序号，或只提供用量块。至少保留已经读取的下限。
+{
+  const sessionId = 'legacy'
+  const time = Date.now()
+  const events = [
+    { event: { type: 'request/header', time, data: { header: { config: { provider: 'p', model: 'm' } } } } },
+    { event: { type: 'assistant/message', time, data: { usage: { inputTokens: 90 } } } },
+  ]
+  const harness = { client: () => ({
+    async rpc(method) {
+      if (method === 'session.list') return { items: [{ sessionId, updatedAt: time }] }
+      return { events, hasMore: false }
+    },
+  }) }
+  const processor = new RemoteCommandProcessor(harness)
+  const first = await processor.usageReport()
+  check('E5 旧记录缺序号标部分统计', first.partial, true)
+  check('E5 无序号历史仍能读取', first.tokens.input, 90)
+  feedTokens(processor, sessionId, 10)
+  check('E5 无序号历史与新帧保留累计', (await processor.usageReport()).tokens.input, 100)
+  processor.invalidateUsageReport()
+  check('E5 无序号历史再次读取不双算', (await processor.usageReport()).tokens.input, 100)
+}
+
+// E5 先收到实时消息再读历史，同一请求的流式帧与定稿、每日与每月查询各自只记一次。
+{
+  const sessionId = 'session-history'
+  const time = Date.now()
+  const data = { usage: { inputTokens: 10, outputTokens: 3, cacheReadTokens: 2 } }
+  const stream = { type: 'assistant/chunk', time, data: { chunk: { type: 'usage', ...data } } }
+  const header = { type: 'request/header', seq: 3, time, data: { header: { config: { provider: 'p', model: 'm' } } } }
+  const final = { type: 'assistant/message', seq: 4, time, data }
+  const events = [
+    { ...header, seq: 1 },
+    { type: 'assistant/message', seq: 2, time, data: { usage: { inputTokens: 90 } } },
+    header, stream, final,
+  ]
+  const harness = { client: () => ({
+    async rpc(method) {
+      if (method === 'session.list') return { items: [{ sessionId, updatedAt: time }] }
+      return { events: events.map(event => ({ event })), hasMore: false }
+    },
+  }) }
+  const processor = new RemoteCommandProcessor(harness, makeConfig({ ...PRICES, monthlyBudget: 500 }))
+  for (const event of [header, stream, final]) {
+    processor.handleInteractionFrame({ type: 'server-request', rpcId: 'r', method: 'session/event', payload: { sessionId, event } })
+  }
+  const report = await processor.usageReport()
+  check('E5 先实时再历史，流式与定稿不双算', report.tokens, { input: 100, output: 3, cache: 2, total: 105 })
+  check('E5 请求头重叠不重复计次', report.byModel[0]?.calls, 2)
+  checkMoney('E5 月度统计没有重复累加', report.budget.monthly.spent, 105)
+}
+
+// E5 临时帧有自己的 attemptId/index。两个回合用量完全相同，也不能据此合并。
+{
+  const sessionId = 'equal-usage'
+  const time = Date.now()
+  const data = { usage: { inputTokens: 10 } }
+  const header = { type: 'request/header', seq: 1, time, data: { header: { config: { provider: 'p', model: 'm' } } } }
+  const message = (seq, turn) => ({ type: 'assistant/message', seq, time, data: { ...data, turn, step: 1 } })
+  /** @type {Array<{type: string, seq: number, time: number, data: Record<string, unknown>}>} */
+  const events = [header, message(2, 1)]
+  const processor = new RemoteCommandProcessor({ client: () => ({
+    async rpc(method) {
+      if (method === 'session.list') return { items: [{ sessionId, updatedAt: time }] }
+      return { events, hasMore: false }
+    },
+  }) })
+  const emit = event => processor.handleInteractionFrame({
+    type: 'server-request', rpcId: 'test', method: 'session/event', payload: { sessionId, event },
+  })
+  const refresh = () => { processor.invalidateUsageReport(); return processor.usageReport() }
+  emit(header)
+  emit({ type: 'step/start', seq: 3, time, data: { turn: 2, step: 1 } })
+  const stream = { type: 'assistant/chunk', time, data: { attemptId: 'second', index: 7, chunk: { type: 'usage', ...data } } }
+  emit(stream)
+  const pending = await refresh()
+  check('E5 相同用量的旧定稿不能吞掉新回合的流式用量', pending.tokens.input, 20)
+  check('E5 暂无持久定稿时标注部分统计', pending.partial, true)
+  emit(stream)
+  check('E5 同一临时帧重复到达只计算一次', (await refresh()).tokens.input, 20)
+  events.push(message(4, 2))
+  check('E5 历史先拿到定稿也不重复计算临时帧', (await refresh()).tokens.input, 20)
+  emit(message(4, 2))
+  emit(stream)
+  check('E5 迟到的实时定稿和已结算临时帧也不重复计费', (await refresh()).tokens.input, 20)
+  check('E5 已拿到完整定稿后解除临时标记', (await refresh()).partial, false)
+  events.push({ type: 'assistant/message', seq: 5, time, data: { turn: 3, step: 1 } })
+  check('E5 供应商未提供用量时明确标注部分统计', (await refresh()).partial, true)
+}
+
+// E5 每轮有固定回读上限，超出上限的会话保留已知基数并标注部分统计。
+{
+  const time = Date.now()
+  const sessions = Array.from({ length: 12 }, (_, i) => ({ sessionId: 's-' + i, updatedAt: time }))
+  const calls = []
+  const harness = { client: () => ({
+    async rpc(method, args) {
+      if (method === 'session.list') return { items: sessions }
+      calls.push(args)
+      return { events: [
+        { type: 'request/header', seq: 1, time, data: { header: { config: { provider: 'p', model: 'm' } } } },
+        { type: 'assistant/message', seq: 2, time, data: { usage: { inputTokens: 1 } } },
+      ], hasMore: false }
+    },
+  }) }
+  const processor = new RemoteCommandProcessor(harness, makeConfig({ ...PRICES, monthlyBudget: 500 }))
+  check('E5 在回读范围内可完整统计', (await processor.usageReport()).tokens.input, 12)
+  sessions.unshift({ sessionId: 'new', updatedAt: time })
+  calls.length = 0
+  processor.invalidateUsageReport()
+  const report = await processor.usageReport()
+  check('E5 每轮最多读 12 个会话，每会话最多 20 条消息', [calls.length, calls.every(args => args.maxMessages === 20)], [12, true])
+  check('E5 会话移出查询范围不丢历史用量', report.tokens.input, 13)
+  check('E5 覆盖不全时日月窗口分别提示', [report.partial, report.budget.monthly.partial], [true, true])
 }
 
 if (failures > 0) {

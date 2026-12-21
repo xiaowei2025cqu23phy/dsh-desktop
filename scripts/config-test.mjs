@@ -185,6 +185,25 @@ try {
   assert.throws(() => store.importSafe(source))
   assert.equal(json(file).notifications.enabled, false)
   console.log('✓ A4 分享偏好与本机恢复分开，导入保留凭据、访问授权和本机屏保备份')
+
+  // 旧工作区笔记仅在 workspaceMemories 分区。其余用户数据和旧备份文件保持原样。
+  const previous = json(file)
+  const old = { ...previous, workspaceMemories: { 'D:/example': { enabled: true, notes: 'legacy-notes' } } }
+  write(file, old)
+  reopen()
+  assert.deepEqual(store.get(), previous)
+  store.update('window', { width: previous.window.width })
+  assert.deepEqual(json(file), previous)
+  assert.deepEqual(json(backup), previous)
+  write(source, { ...old, window: { width: 1666 } })
+  store.importSafe(source, 'local')
+  assert.equal(store.get().window.width, 1666)
+  assert.ok(!Object.hasOwn(store.get(), 'workspaceMemories'))
+  assert.doesNotMatch(readFileSync(store.backup(), 'utf8'), /workspaceMemories|legacy-notes/)
+  assert.equal(json(source).workspaceMemories['D:/example'].notes, 'legacy-notes')
+  assert.equal(store.get().bot.character, 'private-text')
+  assert.equal(store.get().scheduledTasks[0].description, 'private-task')
+  console.log('✓ F2 旧工作区记忆不再加载、回写、导入或备份，保留角色、任务及其他分区')
 } finally {
   cached.exports = electron
   store?.close()

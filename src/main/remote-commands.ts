@@ -12,9 +12,11 @@
 
 import type { HarnessManager } from './harness'
 import type { ServerRequest } from './client'
-import type { ConfigStore, UsageConfig } from './config'
+import type { ConfigStore, TaskQueueEntry, UsageConfig } from './config'
 import type { NotificationKind } from './notifications'
+import { SessionUsage, type ModelTokens } from './session-usage'
 import { exportMarkdown, type SessionExport } from './session-export'
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -30,6 +32,9 @@ const LIVE_VIEW_INTERVAL_MS = 25_000
 
 /** 任务队列失败重试的基础退避时长(第 1 次失败退避该值,之后每次翻倍)。 */
 const TASK_RETRY_BASE_DELAY_MS = 30_000
+
+/** 0.7.3 直发及排队任务共用时间戳和随机后缀，可能被同会话的后续任务改写状态。 */
+const LEGACY_QUEUE_ID = /^queue-(?:task-)?\d{13}-[a-z0-9]{1,6}$/
 
 /** 预算达到该比例先提醒一次(超限再按 onExceed 处理)。 */
 const BUDGET_WARN_RATIO = 0.8
@@ -56,19 +61,16 @@ function localMonthKey(date: Date): string {
 }
 
 /** 单个预算周期的判定(纯计算,便于单测):达到 80% 提醒、达到 100% 视为超限。 */
-function budgetScope(limit: number, spent: number, period: string): BudgetScopeStatus {
+function budgetScope(limit: number, spent: number, period: string, partial: boolean): BudgetScopeStatus {
   const ratio = limit > 0 ? spent / limit : 0
-  return { limit, spent, ratio, warn: ratio >= BUDGET_WARN_RATIO, exceeded: ratio >= 1, period }
+  return { limit, spent, ratio, warn: ratio >= BUDGET_WARN_RATIO, exceeded: ratio >= 1, period, partial }
 }
 
 /**
  * 任务队列失败后的退避时长:30s → 60s → 120s(每次翻倍)。
  *
- * 队列行的 `attempts` 统一表示"已消耗的执行尝试次数":入队即 1,此后每次失败 +1。
- * 因此第 1 次失败后 `attempts === 2`,退避 30s;第 2 次后 3,退避 60s……
- *
- * @param attempts 本次失败后记录的尝试次数(即"已消耗次数")。
- * @param maxAttempts 允许的总尝试次数(含首次)。`attempts` 达到该值即不再重试。
+ * 沿用旧队列约定：运行时是本次序号，失败后加一，预留下一次序号。
+ * 第一次失败后 attempts=2，退避 30s；第二次为 3，退避 60s。超过上限才停止。
  * @returns 距下次可重试的毫秒数;已耗尽则返回 `null`。
  */
 function taskRetryDelay(attempts: number, maxAttempts: number): number | null {
@@ -122,6 +124,15 @@ interface SessionOwner {
   kind: 'task' | 'chat'
 }
 
+/** 会话可复用。持久化任务由队列 ID 标识，每次提交另有独立的请求 ID。 */
+interface TaskAttempt {
+  entry: TaskQueueEntry & { sessionId: string }
+  requestId: string
+  transportRetry: boolean
+  turn?: number
+  matchedRequest?: boolean
+}
+
 /** 任务会话「现场播报」:摘要式定时推送 agent 的最新文本与工具动作(QQ 无法真流式)。 */
 interface LiveView {
   /** 最近一次工具动作(名称 + 参数摘要)。 */
@@ -153,16 +164,12 @@ interface ChatFollow {
 interface SessionState {
   /** 归属:哪个通道的哪个用户发起了该会话(审批/提问定向通知 + 归属校验)。 */
   owner?: SessionOwner
-  /** 任务会话的最近描述(TRANSPORT 中断自动重试用)。 */
-  taskDescription?: string
-  /** 已自动重试过 TRANSPORT(每个会话最多重试一次)。 */
+  /** 仅在任务执行期间保留，结束后同会话的普通消息不再更新队列。 */
+  activeTask?: TaskAttempt
+  lastTaskEndSeq?: number
+  lastTaskTurn?: number
+  /** 普通对话已自动重试过 TRANSPORT。 */
   retriedTransport?: boolean
-  /** 会话 Token 累计(按模型分组;usage 到达时归入当时的模型)。 */
-  tokenUsage?: Map<string, ModelTokens & { day: number }>
-  /** 已从同一次请求的实时帧累计，最终消息不再重复计费。 */
-  streamedUsage?: boolean
-  /** 会话当前模型(request/header 事件;用于把后续 usage 归入正确模型)。 */
-  currentModel?: { provider: string; model: string }
   /** 对话会话等待回复推送(发消息后注册,回合结束推给发起者)。 */
   chatReply?: { channel: string; userId: string; pushTarget?: { scope: string; targetId: string }; ts: number }
   /** 对话会话最近一次提示内容(TRANSPORT 流中断时重放)。 */
@@ -230,16 +237,6 @@ export interface ChatStreamSink {
   target?: { scope: string; targetId: string; msgId?: string },
 ) => void
 
-/** 单个模型的 Token 累计(用量报表用)。 */
-interface ModelTokens {
-  provider: string
-  model: string
-  input: number
-  output: number
-  cache: number
-  calls: number
-}
-
 /** 单价口径(¥/百万 token + 倍率)，与预算设置一致。 */
 interface UsagePrices {
   inputPerM: number
@@ -250,6 +247,8 @@ interface UsagePrices {
 
 /** 单个预算周期(今日 / 本月)的判定结果。 */
 export interface BudgetScopeStatus {
+  /** 本周期用量未能完整回读。 */
+  partial: boolean
   /** 上限金额(元;> 0)。 */
   limit: number
   /** 本期已用金额(元,估算)。 */
@@ -280,6 +279,8 @@ export interface BudgetStatus {
 
 /** 用量与费用报表(命令端与远程网关共用同一份结构)。 */
 export interface UsageReport {
+  /** 历史被截断、读取失败或缺少可去重的事件序号。 */
+  partial: boolean
   todaySessions: number
   totalSessions: number
   todayTurns: number
@@ -306,8 +307,8 @@ export class RemoteCommandProcessor {
   private autoChatChannels = new Set<string>()
   /** 开启「主动汇报」的通道:机器人发起的任务完成/失败时主动推送。 */
   private reportChannels = new Set<string>()
-  /** 会话最近一次汇报时间(去重:同一会话的完成/失败在窗口内只报一次)。 */
-  private lastTurnReports = new Map<string, { done: number; fail: number }>()
+  /** 预算、会话查询和创建均可能跨 tick，异步启动期间也要占住串行执行位。 */
+  private startingId: string | null = null
   /** 流式输出通道(QQ 私聊打字机效果);缺失时回合计束后整段推送。 */
   private chatStream: ChatStreamSink | null = null
   /** 无工作区任务的"默认任务会话"(按 channel:userId 复用;「任务 新:」另起;重启后沿用配置持久化)。 */
@@ -510,16 +511,16 @@ export class RemoteCommandProcessor {
     this.config.update('namedChatSessions', [...this.renamedChatSessions].slice(-300))
   }
 
-  /** 校验持久化的默认任务会话是否仍可复用(存在、非空、非子代理、未被归档);查询失败按不可用处理。 */
-  private async taskSessionUsable(sessionId: string): Promise<boolean> {
+  /** 新会话首次提交失败后可能仍为空，仅重试原任务时允许使用。 */
+  private async taskSessionUsable(sessionId: string, allowBlank = false): Promise<boolean> {
     try {
       const client = this.harness.client()
       const [list, ws] = await Promise.all([
-        client.rpc<{ items: Array<{ sessionId: string; blank?: boolean; origin?: string }> }>('session.list', {}),
+        client.rpc<{ items: Array<{ sessionId: string; blank?: boolean; origin?: string; running?: boolean }> }>('session.list', {}),
         client.rpc<{ archivedSessionIds?: string[] }>('workspace.list', {}),
       ])
       const found = (list.items ?? []).find((s) => s.sessionId === sessionId)
-      if (found === undefined || found.blank === true) return false
+      if (!found || found.running || (found.blank && !allowBlank)) return false
       if (typeof found.origin === 'string' && found.origin !== '') return false
       return (ws.archivedSessionIds ?? []).indexOf(sessionId) < 0
     } catch {
@@ -532,243 +533,231 @@ export class RemoteCommandProcessor {
     if (typeof target?.appendAudit === 'function') target.appendAudit(entry)
   }
 
-  private recordTask(patch: { description?: string; sessionId?: string | null; workspace?: string | null; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; error?: string }): void {
-    if (this.config === undefined) return
-    const now = Date.now()
+  private queueStore(): ConfigStore | null {
+    const store = this.config
+    return typeof store?.taskQueue === 'function' && typeof store.upsertTaskQueueEntry === 'function' ? store : null
+  }
+
+  /** 旧版历史与队列独立编号。仅有一条对应历史、没有其他关联队列时才沿用旧 ID。 */
+  private taskHistoryFor(entry: TaskQueueEntry) {
+    const history = this.config?.get().taskHistory ?? []
+    const exact = history.find(row => (row.queueId ?? `queue-${row.id}`) === entry.id)
+    if (exact || !entry.sessionId || !LEGACY_QUEUE_ID.test(entry.id)) return exact
+    const matches = history.filter(row => row.sessionId === entry.sessionId)
+    if (matches.length !== 1 || matches[0].queueId || matches[0].channel ||
+        matches[0].description !== entry.description || !matches[0].id) return
+    if (this.queueList().some(row => row.id !== entry.id &&
+        (row.sessionId === entry.sessionId || row.id === `queue-${matches[0].id}`))) return
+    return matches[0]
+  }
+
+  /** 队列是执行依据。配置历史和活动仅供展示，写入失败不能让已提交的任务再次执行。 */
+  private recordTask(entry: TaskQueueEntry): void {
+    this.queueStore()?.upsertTaskQueueEntry(entry)
+    if (!this.config) return
+    const id = this.taskHistoryFor(entry)?.id ?? entry.id.replace(/^queue-/, '')
+    const { sessionId, description, status, createdAt, updatedAt, error } = entry
+    const activityId = `activity-${id}`
     const history = this.config.get().taskHistory ?? []
-    const index = patch.sessionId === undefined ? -1 : history.findIndex((item) => item.sessionId === patch.sessionId)
-    const previous = index >= 0 ? history[index] : undefined
-    const next = {
-      id: previous?.id ?? `task-${now}-${Math.random().toString(36).slice(2, 8)}`,
-      description: patch.description ?? previous?.description ?? '',
-      sessionId: patch.sessionId === undefined ? previous?.sessionId ?? null : patch.sessionId,
-      status: patch.status,
-      attempts: (previous?.attempts ?? 0) + (patch.status === 'running' && previous?.status !== 'running' ? 1 : 0),
-      ...(patch.error === undefined ? {} : { error: patch.error.slice(0, 500) }),
-      createdAt: previous?.createdAt ?? now,
-      updatedAt: now,
+    const item = {
+      id, description, sessionId, channel: entry.channel, userId: entry.userId, status, createdAt, updatedAt,
+      ...(`queue-${id}` === entry.id ? {} : { queueId: entry.id }),
+      attempts: status === 'failed' ? Math.max(0, entry.attempts - 1) : entry.attempts,
+      ...(error === undefined ? {} : { error }),
     }
-    const nextHistory = index >= 0 ? history.map((item, i) => i === index ? next : item) : [next, ...history]
-    this.config.update('taskHistory', nextHistory.slice(0, 100))
-    const activityId = `activity-${next.id}`
-    const activityConfig = this.config as ConfigStore & { activities?: ConfigStore['activities']; upsertActivity?: ConfigStore['upsertActivity'] }
-    if (typeof activityConfig.activities === 'function' && typeof activityConfig.upsertActivity === 'function') {
-      const existingActivity = activityConfig.activities().find((item) => item.id === activityId)
-      const owner = next.sessionId === null ? undefined : this.sessions.get(next.sessionId)?.owner
-      activityConfig.upsertActivity({
+    try {
+      this.config.update('taskHistory', [item, ...history.filter(row => row.id !== id)].slice(0, 100))
+    } catch (error) {
+      console.warn('[queue] 任务历史未保存', String(error))
+    }
+    try {
+      this.activityStore()?.upsertActivity({
         id: activityId,
         type: 'task',
-        source: owner?.channel === 'qq' || owner?.channel === 'telegram' ? owner.channel : 'system',
-        workspace: patch.workspace === undefined ? existingActivity?.workspace ?? null : patch.workspace,
-        sessionId: next.sessionId,
-        status: next.status,
-        title: next.description.slice(0, 120) || '未命名任务',
-        lastEvent: next.error ?? (next.status === 'running' ? '任务已启动' : `任务状态:${next.status}`),
-        createdAt: existingActivity?.createdAt ?? next.createdAt,
-        updatedAt: now,
+        source: entry.channel === 'qq' || entry.channel === 'telegram' ? entry.channel : 'system',
+        workspace: entry.workspace, sessionId, status, createdAt, updatedAt,
+        title: description.slice(0, 120) || '未命名任务',
+        lastEvent: error ?? (status === 'running' ? '任务已启动' : `任务状态:${status}`),
       })
+      this.appendAudit({ time: updatedAt, type: `task.${status}`, sessionId: sessionId ?? undefined, activityId, detail: error ?? description.slice(0, 240) })
+    } catch (error) {
+      console.warn('[queue] 任务活动未保存', String(error))
     }
-    this.appendAudit({ time: now, type: `task.${next.status}`, sessionId: next.sessionId ?? undefined, activityId, detail: next.error ?? next.description.slice(0, 240) })
   }
 
-  /** 任务启动入队(队列同步独立于汇报开关与推送去重)。 */
-  private enqueueTaskRun(description: string, sessionId: string, workspace: string | null): void {
+  private newTask(key: string, description: string, pushTarget: SessionOwner['pushTarget'], workspace: string | null): TaskQueueEntry {
     const now = Date.now()
-    this.syncQueueFromTask(
-      { id: `task-${now}-${Math.random().toString(36).slice(2, 8)}`, description, sessionId, status: 'running', attempts: 1 },
-      { description, sessionId, workspace, status: 'running' },
-      now,
-    )
+    const { channel, userId } = this.ownerFromKey(key)
+    return {
+      id: `queue-task-${randomUUID()}`,
+      description, sessionId: null, status: 'queued', attempts: 0, maxAttempts: 3,
+      nextAttemptAt: null, workspace, channel, userId, pushTarget: pushTarget ?? null,
+      source: channel === 'qq' || channel === 'telegram' ? channel : 'system',
+      createdAt: now, updatedAt: now,
+    }
   }
 
-  /** 有任务运行中时,新任务进入排队等待(串行执行)。 */
-  private enqueueQueuedTask(key: string, description: string, pushTarget: { scope: string; targetId: string } | undefined, workspace: string | null): void {
-    const target = this.config as ConfigStore & { taskQueue?: ConfigStore['taskQueue']; upsertTaskQueueEntry?: ConfigStore['upsertTaskQueueEntry'] }
-    if (typeof target?.taskQueue !== 'function' || typeof target?.upsertTaskQueueEntry !== 'function') return
-    const now = Date.now()
-    const owner = this.ownerFromKey(key)
-    target.upsertTaskQueueEntry({
-      id: `queue-${now}-${Math.random().toString(36).slice(2, 8)}`,
-      description,
-      sessionId: null,
-      status: 'queued',
-      attempts: 0,
-      maxAttempts: 3,
-      nextAttemptAt: null,
-      workspace,
-      source: owner.channel === 'qq' || owner.channel === 'telegram' ? owner.channel : 'system',
-      channel: owner.channel,
-      userId: owner.userId,
-      pushTarget: pushTarget ?? null,
-      createdAt: now,
-      updatedAt: now,
+  /** 旧版可能把同一会话的 B 失败写到 A 行。已知的归属或历史相互矛盾时禁止重放。 */
+  private taskConflict(entry: TaskQueueEntry, sessionId: string): boolean {
+    const sameOwner = (owner: Pick<SessionOwner, 'channel' | 'userId'>) =>
+      owner.channel === entry.channel && normUserId(owner.userId) === normUserId(entry.userId)
+    const owner = this.sessions.get(sessionId)?.owner
+    if (!entry.channel || !entry.userId || !entry.description.trim() || (owner && (owner.kind === 'chat' || !sameOwner(owner)))) return true
+    const config = this.config?.get()
+    for (const mappings of [config?.defaultTaskSessions, config?.chatSessions]) {
+      for (const [key, value] of Object.entries(mappings ?? {})) {
+        if (value.sessionId === sessionId && !sameOwner(this.ownerFromKey(key))) return true
+      }
+    }
+    if (this.queueList().some(row => row.sessionId === sessionId && !sameOwner(row))) return true
+    if (entry.sessionId === null) return false
+    const task = this.taskHistoryFor(entry)
+    if (task) return task.sessionId !== sessionId || task.description !== entry.description ||
+      (task.channel !== undefined && task.channel !== entry.channel) ||
+      (task.userId !== undefined && (typeof task.userId !== 'string' || normUserId(task.userId) !== normUserId(entry.userId)))
+    // 旧行若没有可核对的历史，无法确认失败的是哪个描述。保留原行供用户核对。
+    return LEGACY_QUEUE_ID.test(entry.id) ||
+      (config?.taskHistory ?? []).some(row => row.sessionId === sessionId && row.description !== entry.description)
+  }
+
+  /** 只为首次执行分配会话。重试不能改投当前默认会话或重新解析描述中的选项。 */
+  private async newTaskSession(entry: TaskQueueEntry, forceNew: boolean): Promise<string> {
+    const client = this.harness.client()
+    if (entry.workspace !== null) {
+      const payload = /[\\/]/.test(entry.workspace) ? { cwd: entry.workspace } : { workspaceId: entry.workspace }
+      return (await client.rpc<{ sessionId: string }>('session.create', payload)).sessionId
+    }
+    const key = `${entry.channel}:${entry.userId}`
+    const existing = this.defaultTaskSessions.get(key)
+    if (!forceNew && existing && !this.taskConflict(entry, existing) && await this.taskSessionUsable(existing)) return existing
+    const { sessionId } = await client.rpc<{ sessionId: string }>('session.create', {})
+    if (!forceNew) {
+      this.defaultTaskSessions.set(key, sessionId)
+      this.persistTaskDefaults()
+    }
+    return sessionId
+  }
+
+  private async submitTask(attempt: TaskAttempt): Promise<void> {
+    const { sessionId, description } = attempt.entry
+    const result = await this.harness.client().rpc<{ accepted?: boolean }>('session.prompt', {
+      sessionId, mode: 'queue', requestId: attempt.requestId, content: [{ type: 'text', text: description }],
     })
-    this.appendAudit({ time: now, type: 'task.queued', detail: `任务排队:${description.slice(0, 120)}` })
+    if (result?.accepted === false) throw new Error('任务提交未被接受')
   }
 
-  /** 当前无运行任务时,启动最早的排队任务(串行执行器)。 */
-  private draining = false
-  private async drainQueue(): Promise<void> {
-    if (this.draining) return
-    this.draining = true
+  /** 只有当前尝试能收尾，迟到的 RPC 错误不能把已完成、已取消或下一次运行的任务改回失败。 */
+  private finishTask(attempt: TaskAttempt, status: 'failed' | 'completed' | 'cancelled', error?: string, retry = true): boolean {
+    const { entry } = attempt
+    const state = this.sessions.get(entry.sessionId)
+    if (state?.activeTask !== attempt) return false
+    if (attempt.turn !== undefined) state.lastTaskTurn = attempt.turn
+    delete state.activeTask
+    this.stopLiveView(entry.sessionId)
+    const now = Date.now()
+    const attempts = entry.attempts + (status === 'failed' ? 1 : 0)
+    const delay = status === 'failed' && retry ? taskRetryDelay(attempts, entry.maxAttempts) : null
+    this.recordTask({
+      ...entry, status, attempts, updatedAt: now,
+      nextAttemptAt: delay === null ? null : now + delay,
+      error: error?.slice(0, 500),
+    })
+    void this.drainQueue().catch(err => console.warn('[queue] 启动排队任务失败', String(err)))
+    return true
+  }
+
+  /** 超时或连接中断时服务可能已接收写入，保留失败记录供手动核对。 */
+  private submissionFailed(attempt: TaskAttempt, error: unknown): string {
+    const message = error instanceof Error ? error.message : String(error)
+    const code = error instanceof Error && 'code' in error ? String(error.code) : ''
+    const uncertain = attempt.matchedRequest === true || error instanceof TypeError || error instanceof SyntaxError ||
+      (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) ||
+      ['bad-response', 'disposed', 'http-408', 'http-502', 'http-504', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'UND_ERR_SOCKET'].includes(code)
+    const reason = uncertain ? `提交结果未知，请先核对会话：${message}` : message
+    this.finishTask(attempt, 'failed', reason, !uncertain)
+    return reason
+  }
+
+  /** 从直发、排队或失败重试进入同一条提交路径。等待期间取消的行不能被旧快照复活。 */
+  private async startTask(
+    entry: TaskQueueEntry, from: 'new' | 'queued' | 'retry', forceNew = false,
+  ): Promise<{ sessionId: string } | { error: string }> {
+    this.startingId = entry.id
+    const store = this.queueStore()
+    const stillPending = () => from === 'new' || store?.taskQueue().some(row =>
+      row.id === entry.id && row.status === entry.status && row.sessionId === entry.sessionId &&
+      row.description === entry.description && row.channel === entry.channel && row.userId === entry.userId)
+    let attempt: TaskAttempt
     try {
-      const target = this.config as ConfigStore & { taskQueue?: ConfigStore['taskQueue']; upsertTaskQueueEntry?: ConfigStore['upsertTaskQueueEntry'] }
-      if (typeof target?.taskQueue !== 'function' || typeof target?.upsertTaskQueueEntry !== 'function') return
-      const entries = target.taskQueue()
-      if (entries.some((item) => item.status === 'running')) return
-      const next = entries.find((item) => item.status === 'queued')
-      if (next === undefined) return
-      // 预算闸门:排队任务同样要拦。保留排队行(预算按本地日期重置后会自动继续),
-      // 并把原因写进队列项供网关查询。
-      const denied = await this.budgetDenyReason()
-      if (denied !== null) {
-        target.upsertTaskQueueEntry({ ...next, error: denied, updatedAt: Date.now() })
-        return
-      }
-      try {
-        const client = this.harness.client()
-        if (next.sessionId === null) {
-          // 排队任务(尚未创建会话):无工作区的复用"默认任务会话",其余新建工作区/目录会话。
-          const key = `${next.channel}:${next.userId}`
-          let createdId = ''
-          if (next.workspace === null) {
-            createdId = this.defaultTaskSessions.get(key) ?? ''
-            if (createdId === '' || !(await this.taskSessionUsable(createdId))) {
-              // 记录失效(重启后配置里仍指向旧会话,或被归档/删除):另起并更新持久化。
-              if (createdId !== '') {
-                this.defaultTaskSessions.delete(key)
-                this.persistTaskDefaults()
-              }
-              const created = await client.rpc<{ sessionId: string }>('session.create', {})
-              createdId = created.sessionId
-              this.defaultTaskSessions.set(key, createdId)
-              this.persistTaskDefaults()
-            }
-          } else {
-            const payload: Record<string, unknown> = {}
-            if (/[\\/]/.test(next.workspace)) {
-              // 目录路径必须过白名单(与「任务 目录:」一致),防止排队任务越权落到工作区之外。
-              const allowed = await this.resolveAllowedCwd(next.workspace)
-              if (!allowed.ok) throw new Error(allowed.message)
-              payload.cwd = next.workspace
-            } else {
-              payload.workspaceId = next.workspace
-            }
-            const created = await client.rpc<{ sessionId: string }>('session.create', payload)
-            createdId = created.sessionId
-          }
-          this.session(createdId).owner = { ...this.ownerFromKey(key), pushTarget: next.pushTarget ?? undefined, kind: 'task' }
-          this.session(createdId).taskDescription = next.description
-          if (next.pushTarget !== null && next.pushTarget !== undefined) this.startLiveView(createdId, false)
-          this.recordTask({ description: next.description, sessionId: createdId, workspace: next.workspace, status: 'running' })
-          target.upsertTaskQueueEntry({ ...next, sessionId: createdId, status: 'running', attempts: 1, updatedAt: Date.now() })
-          await client.rpc('session.prompt', {
-            sessionId: createdId,
-            mode: 'queue',
-            content: [{ type: 'text', text: this.withModePrompt('task', this.withWorkspaceMemory(next.workspace !== null && /[\\/]/.test(next.workspace) ? next.workspace : null, next.description)) }],
+      if (from !== 'new') {
+        const denied = await this.budgetDenyReason()
+        if (!stillPending()) return { error: '队列项已变更，未启动。' }
+        if (denied !== null) {
+          store?.upsertTaskQueueEntry({
+            ...entry, error: denied, updatedAt: Date.now(),
+            nextAttemptAt: from === 'retry' ? Date.now() + BUDGET_RETRY_BACKOFF_MS : null,
           })
-          this.autoRenameSession(createdId, next.description)
-        } else {
-          // 已有会话(重试转排队):直接重新执行。
-          target.upsertTaskQueueEntry({ ...next, status: 'running', nextAttemptAt: null, updatedAt: Date.now() })
-          await client.rpc('session.prompt', {
-            sessionId: next.sessionId,
-            mode: 'queue',
-            content: [{ type: 'text', text: this.withModePrompt('task', this.withWorkspaceMemory(next.workspace !== null && /[\\/]/.test(next.workspace) ? next.workspace : null, next.description)) }],
-          })
-          this.autoRenameSession(next.sessionId, next.description)
-        }
-        if (this.push !== null && next.pushTarget !== undefined && next.pushTarget !== null) {
-          this.push(next.channel, next.userId, `▶️ 排队任务已开始执行:${next.description.slice(0, 60)}`, undefined, next.pushTarget)
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        // 排队行启动失败:与另外两条失败路径统一为「attempts = 已消耗尝试次数 + 1」。
-        const attempts = Math.max(next.attempts, 1) + 1
-        const delay = taskRetryDelay(attempts, next.maxAttempts)
-        target.upsertTaskQueueEntry({ ...next, status: 'failed', error: message.slice(0, 500), attempts, nextAttemptAt: delay === null ? null : Date.now() + delay, updatedAt: Date.now() })
-        if (this.push !== null && next.pushTarget !== undefined && next.pushTarget !== null) {
-          this.push(next.channel, next.userId, `❌ 排队任务启动失败:${message.slice(0, 120)}`, undefined, next.pushTarget)
+          return { error: denied }
         }
       }
+      let sessionId = entry.sessionId
+      if (sessionId !== null) {
+        if (this.taskConflict(entry, sessionId) || !await this.taskSessionUsable(sessionId, true)) {
+          throw new Error('任务与会话归属不匹配，或会话不可用，已停止重试。请核对原任务。')
+        }
+      } else {
+        if (from === 'queued' && entry.workspace !== null && /[\\/]/.test(entry.workspace)) {
+          const allowed = await this.resolveAllowedCwd(entry.workspace)
+          if (!allowed.ok) throw new Error(allowed.message)
+        }
+        sessionId = await this.newTaskSession(entry, forceNew)
+      }
+      if (!stillPending()) return { error: '队列项已变更，未启动。' }
+      if (!sessionId || this.taskConflict(entry, sessionId)) throw new Error('任务与会话归属不匹配，未提交。')
+      const running = {
+        ...entry, sessionId, status: 'running' as const, attempts: Math.max(1, entry.attempts),
+        updatedAt: Date.now(), nextAttemptAt: null, error: undefined,
+      }
+      attempt = { entry: running, requestId: randomUUID(), transportRetry: false }
+      const state = this.session(sessionId)
+      state.owner = { channel: entry.channel, userId: entry.userId, pushTarget: entry.pushTarget ?? undefined, kind: 'task' }
+      this.recordTask(running)
+      state.activeTask = attempt
+      if (entry.pushTarget) this.startLiveView(sessionId, false)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (stillPending()) {
+        store?.upsertTaskQueueEntry({ ...entry, status: 'failed', error: message.slice(0, 500), nextAttemptAt: null, updatedAt: Date.now() })
+      }
+      return { error: message }
     } finally {
-      this.draining = false
+      this.startingId = null
     }
+    try {
+      await this.submitTask(attempt)
+    } catch (error) {
+      return { error: this.submissionFailed(attempt, error) }
+    }
+    const { sessionId } = attempt.entry
+    if (entry.sessionId === null) this.autoRenameSession(sessionId, entry.description)
+    return { sessionId }
   }
 
-  /** 任务记录变化时同步调度队列(首次运行入队;完成/失败更新状态与退避时间)。 */
-  private syncQueueFromTask(
-    next: { id: string; description: string; sessionId: string | null; status: string; attempts: number; error?: string },
-    patch: { description?: string; sessionId?: string | null; workspace?: string | null; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; error?: string },
-    now: number,
-  ): void {
-    const target = this.config as ConfigStore & { taskQueue?: ConfigStore['taskQueue']; upsertTaskQueueEntry?: ConfigStore['upsertTaskQueueEntry'] }
-    if (typeof target?.taskQueue !== 'function' || typeof target?.upsertTaskQueueEntry !== 'function') return
-    const existing = next.sessionId === null ? undefined : target.taskQueue().find((item) => item.sessionId === next.sessionId)
-    if (existing === undefined) {
-      // 首次记录:任务启动即入队。
-      const owner = next.sessionId === null ? undefined : this.sessions.get(next.sessionId)?.owner
-      target.upsertTaskQueueEntry({
-        id: `queue-${next.id}`,
-        description: next.description,
-        sessionId: next.sessionId,
-        status: patch.status === 'failed' || patch.status === 'cancelled' || patch.status === 'completed' ? patch.status : 'running',
-        attempts: patch.status === 'failed' || patch.status === 'cancelled' ? 0 : 1,
-        maxAttempts: 3,
-        nextAttemptAt: null,
-        ...(patch.error === undefined ? {} : { error: patch.error.slice(0, 500) }),
-        workspace: patch.workspace === undefined ? null : patch.workspace,
-        source: owner?.channel === 'qq' || owner?.channel === 'telegram' ? owner.channel : 'system',
-        channel: owner?.channel ?? 'system',
-        userId: owner?.userId ?? '',
-        pushTarget: owner?.pushTarget ?? null,
-        createdAt: now,
-        updatedAt: now,
-      })
-      return
+  /** 由收尾或宿主 tick 驱动。启动前的失败也要跳过，但预算受限的队首仍保留等待。 */
+  private async drainQueue(): Promise<void> {
+    while (this.startingId === null) {
+      const entries = this.queueList()
+      if (entries.some(row => row.status === 'running')) return
+      const next = entries.find(row => row.status === 'queued')
+      if (!next) return
+      const result = await this.startTask(next, 'queued')
+      if ('error' in result && result.error.startsWith(BUDGET_DENY_PREFIX)) return
+      if (next.pushTarget && this.push) {
+        const text = 'error' in result ? `❌ 排队任务启动失败:${result.error.slice(0, 120)}` : `▶️ 排队任务已开始执行:${next.description.slice(0, 60)}`
+        this.push(next.channel, next.userId, text, undefined, next.pushTarget)
+      }
+      if ('sessionId' in result) return
     }
-    if (next.status === 'completed') {
-      target.upsertTaskQueueEntry({ ...existing, status: 'completed', nextAttemptAt: null, updatedAt: now })
-      return
-    }
-    if (next.status === 'cancelled') {
-      target.upsertTaskQueueEntry({ ...existing, status: 'cancelled', nextAttemptAt: null, updatedAt: now })
-      return
-    }
-    if (next.status === 'failed') {
-      const attempts = existing.attempts + 1
-      // 指数退避:第 1 次失败后 30s、第 2 次 60s;达到 maxAttempts 后不再重试。
-      const delay = taskRetryDelay(attempts, existing.maxAttempts)
-      const nextAttemptAt = delay === null ? null : now + delay
-      target.upsertTaskQueueEntry({
-        ...existing,
-        status: 'failed',
-        attempts,
-        nextAttemptAt,
-        ...(patch.error === undefined ? {} : { error: patch.error.slice(0, 500) }),
-        updatedAt: now,
-      })
-      return
-    }
-    // running(自动/手动重试后恢复执行)。
-    target.upsertTaskQueueEntry({ ...existing, status: 'running', nextAttemptAt: null, updatedAt: now })
-  }
-
-  private withWorkspaceMemory(path: string | null, text: string): string {
-    if (path === null || this.config === undefined) return text
-    const target = this.config as ConfigStore & { memory?: ConfigStore['memory'] }
-    if (typeof target.memory !== 'function') return text
-    const memory = target.memory(path)
-    if (!memory.enabled) return text
-    const sections = [
-      memory.summary === '' ? '' : `[项目简介]\n${memory.summary}`,
-      memory.conventions === '' ? '' : `[项目约定]\n${memory.conventions}`,
-      memory.commands === '' ? '' : `[常用命令]\n${memory.commands}`,
-      memory.notes === '' ? '' : `[本地笔记]\n${memory.notes}`,
-    ].filter((item) => item !== '')
-    if (sections.length === 0) return text
-    this.appendAudit({ time: Date.now(), type: 'memory.injected', detail: `任务使用工作区记忆:${path}` })
-    return `[工作区本地记忆]\n${sections.join('\n\n')}\n\n[当前任务]\n${text}`
   }
 
   /**
@@ -988,7 +977,7 @@ export class RemoteCommandProcessor {
       '📌 会话与任务管理',
       '会话 — 最近会话列表(标题+状态+时间+摘要)',
       '  例:会话',
-      '重试 <会话id> — 重跑失败或已取消的任务',
+      '重试 <任务ID或会话ID> — 重跑失败或已取消的任务',
       '进展 <会话id> — 任务实时进展(状态/工具/最新输出)',
       '  例:进展 session-xxxxxxxx',
       '打开 <会话id> — 查看会话内容',
@@ -1090,7 +1079,7 @@ export class RemoteCommandProcessor {
     run: { scope: 'private', requiresOwnership: false, handler: (c: QQCommand, ctx: DispatchContext): Promise<string> => this.cmdRun(ctx.key, ctx.ctxKey, (c as { description: string }).description, ctx.pushTarget) },
     // retry 的归属判定按「调度队列行的 channel/userId」而非 sessionId(taskId 也可能是
     // 队列 id),因此不能交给 executeCommand 的 sessionId 守卫,由 cmdRetry 自行校验。
-    retry: { scope: 'private', requiresOwnership: false, handler: (c: QQCommand, ctx: DispatchContext): Promise<string> => this.cmdRetry(ctx.key, ctx.ctxKey, (c as { taskId: string }).taskId, ctx.pushTarget) },
+    retry: { scope: 'private', requiresOwnership: false, handler: (c: QQCommand, ctx: DispatchContext): Promise<string> => this.cmdRetry(ctx.key, (c as { taskId: string }).taskId) },
     // enter 的目标可能是工作区名/目录/编号,编号要到 workspaceSessionPicker 里解析出
     // sessionId 后才能校验,故同样由 cmdEnter 自行校验。
     enter: { scope: 'any', requiresOwnership: false, handler: (c: QQCommand, ctx: DispatchContext): Promise<string> => this.cmdEnter(ctx.ctxKey, ctx.key, (c as { target: string }).target, ctx.pushTarget) },
@@ -1455,95 +1444,58 @@ export class RemoteCommandProcessor {
 
   // ---- 用量统计 ----
 
-  /** 从历史事件中按每次请求的模型累计今日 usage;仅扫描最近事件，避免长会话阻塞统计。 */
-  private async sessionUsageByModel(sessionId: string, since: number): Promise<Array<{ provider: string; model: string; input: number; output: number; cache: number; calls: number }>> {
-    try {
-      const client = this.harness.client()
-      const h = await client.rpc<{ events: Array<Record<string, unknown>> }>(
-        'session.history', { sessionId, maxMessages: 20 }, 4000,
-      )
-      const byModel = new Map<string, { provider: string; model: string; input: number; output: number; cache: number; calls: number }>()
-      let current: { provider: string; model: string } | null = null
-      let currentIsToday = false
-      for (const entry of h.events ?? []) {
-        const ev = isRecord(entry.event) ? entry.event : entry
-        const time = typeof ev.time === 'number' ? ev.time : 0
-        const data = isRecord(ev.data) ? ev.data : ev
-        const header = isRecord(data.header) ? data.header : isRecord(ev.header) ? ev.header : undefined
-        const config = isRecord(header) ? header.config : undefined
-        if (ev.type === 'request/header' && isRecord(config) &&
-            typeof config.provider === 'string' && typeof config.model === 'string') {
-          current = { provider: config.provider, model: config.model }
-          currentIsToday = time >= since
-          if (currentIsToday) {
-            const key = `${current.provider}/${current.model}`
-            const entry = byModel.get(key) ?? { ...current, input: 0, output: 0, cache: 0, calls: 0 }
-            entry.calls += 1
-            byModel.set(key, entry)
-          }
-          this.session(sessionId).currentModel = current
-          continue
-        }
-        const chunk = isRecord(data.chunk) ? data.chunk : undefined
-        const usage = ev.type === 'assistant/chunk' && isRecord(chunk) && chunk.type === 'usage' && isRecord(chunk.usage)
-          ? chunk.usage
-          : ev.type === 'assistant/message' && isRecord(data.usage) ? data.usage : undefined
-        if (usage !== undefined && current !== null && currentIsToday && time >= since) {
-          const key = `${current.provider}/${current.model}`
-          const entry = byModel.get(key) ?? { ...current, input: 0, output: 0, cache: 0, calls: 0 }
-          entry.input += typeof usage.inputTokens === 'number' ? usage.inputTokens : 0
-          entry.output += typeof usage.outputTokens === 'number' ? usage.outputTokens : 0
-          entry.cache += typeof usage.cacheReadTokens === 'number' ? usage.cacheReadTokens : 0
-          byModel.set(key, entry)
-        }
-      }
-      return [...byModel.values()]
-    } catch {
-      // 历史不可用时由实时累计数据兜底。
-      return []
+  /** 回读和实时数据共用按会话的统计，独立于会被淘汰的聊天上下文。 */
+  private readonly usageBySession = new Map<string, SessionUsage>()
+
+  private sessionUsage(sessionId: string): SessionUsage {
+    let state = this.usageBySession.get(sessionId)
+    if (!state) {
+      state = new SessionUsage()
+      this.usageBySession.set(sessionId, state)
     }
+    return state
   }
 
-  /**
-   * 汇总某个时间窗(自 `since` 起)内的 Token。
-   *
-   * 进程内实时累计优先(重启前的会话回读历史补齐,最多 12 个,
-   * 避免拖慢报表;读不到的历史由实时数据兜底)。
-   */
-  private async tokensSince(
-    windowSessions: Array<{ sessionId: string }>,
-    since: number,
-  ): Promise<{ input: number; output: number; cache: number; byModel: Map<string, ModelTokens> }> {
-    const ids = new Set(windowSessions.map((s) => s.sessionId))
-    let input = 0, output = 0, cache = 0
+  /** 本日和本月共用同一轮有界回读。即使已有实时帧，也可能缺少启动前的用量。 */
+  private async readUsageHistory(sessionIds: string[]): Promise<Set<string>> {
+    const complete = new Set<string>()
+    await Promise.all(sessionIds.slice(0, 12).map(async sessionId => {
+      try {
+        const page = await this.harness.client().rpc<{ events: unknown[]; hasMore?: boolean }>(
+          'session.history', { sessionId, maxMessages: 20 }, 4000,
+        )
+        if (!Array.isArray(page.events)) return
+        const partial = this.sessionUsage(sessionId).mergeHistory(page.events)
+        if (!partial && page.hasMore === false) complete.add(sessionId)
+      } catch {
+        // 本轮标为部分统计，先前已读到的基数和新到的实时帧均保留。
+      }
+    }))
+    return complete
+  }
+
+  private tokensSince(ids: Set<string>, since: number, complete: Set<string>) {
+    let input = 0, output = 0, cache = 0, partial = false
     const byModel = new Map<string, ModelTokens>()
-    const add = (key: string, rec: ModelTokens): void => {
-      input += rec.input
-      output += rec.output
-      cache += rec.cache
-      const entry = byModel.get(key) ?? { provider: rec.provider, model: rec.model, input: 0, output: 0, cache: 0, calls: 0 }
-      entry.input += rec.input
-      entry.output += rec.output
-      entry.cache += rec.cache
-      entry.calls += rec.calls
-      byModel.set(key, entry)
-    }
-    // 实时 usage 在到达时已按当时模型拆分；不再把整个会话归到最后一次模型。
-    for (const [sessionId, state] of this.sessions) {
-      if (state.tokenUsage === undefined || !ids.has(sessionId)) continue
-      for (const rec of state.tokenUsage.values()) {
-        if (rec.day < since) continue
-        const { day: _day, ...tokens } = rec
-        add(`${rec.provider}/${rec.model}`, tokens)
+    for (const id of ids) {
+      if (!complete.has(id)) partial = true
+      const state = this.usageBySession.get(id)
+      if (!state) continue
+      for (const row of state.buckets.values()) {
+        if (row.day < since) continue
+        input += row.input
+        output += row.output
+        cache += row.cache
+        const key = `${row.provider}/${row.model}`
+        const entry = byModel.get(key) ?? { provider: row.provider, model: row.model, input: 0, output: 0, cache: 0, calls: 0 }
+        entry.input += row.input
+        entry.output += row.output
+        entry.cache += row.cache
+        entry.calls += row.calls
+        byModel.set(key, entry)
       }
     }
-    // 重启前的会话只读取最近 20 个历史消息；无法快速恢复的历史不会阻塞报表。
-    const historical = windowSessions.filter((s) => this.sessions.get(s.sessionId)?.tokenUsage === undefined).slice(0, 12)
-    const rows = await Promise.all(historical.map((s) => this.sessionUsageByModel(s.sessionId, since)))
-    for (const models of rows) {
-      for (const item of models) add(`${item.provider}/${item.model}`, item)
-    }
-    return { input, output, cache, byModel }
+    return { input, output, cache, byModel, partial }
   }
 
   /** Token → 费用(¥):单价 × 倍率,按当前预算设置估算。 */
@@ -1610,9 +1562,27 @@ export class RemoteCommandProcessor {
       arr.reduce((acc, s) => acc + (s.projections?.values?.sessionStats?.turns ?? 0), 0)
     const sumLlms = (arr: Array<{ projections?: { values?: { sessionStats?: { llmMs?: number } } } }>) =>
       arr.reduce((acc, s) => acc + (s.projections?.values?.sessionStats?.llmMs ?? 0), 0)
-    const todayTokens = await this.tokensSince(today, todayStart)
-    // 费用估算:Token × 官方单价 × 倍率。
     const usage: UsageConfig | undefined = this.config?.get().usage
+    const todayIds = new Set(today.map(s => s.sessionId))
+    const monthIds = new Set(todayIds)
+    const monthly = owner === undefined && usage && usage.monthlyBudget > 0
+    if (monthly) {
+      for (const item of items) if ((item.updatedAt ?? 0) >= monthStart) monthIds.add(item.sessionId)
+    }
+    const complete = await this.readUsageHistory([...monthIds])
+    for (const item of items) {
+      const state = this.usageBySession.get(item.sessionId)
+      if (state) state.lastListedAt = Math.max(state.lastListedAt, item.updatedAt ?? 0)
+    }
+    for (const [id, state] of this.usageBySession) {
+      state.prune(monthStart)
+      if (state.buckets.size === 0) this.usageBySession.delete(id)
+      if (owner && !this.ownedByOwner(owner, id)) continue
+      if (state.lastListedAt >= todayStart) todayIds.add(id)
+      if (monthly && state.lastListedAt >= monthStart) monthIds.add(id)
+    }
+    const todayTokens = this.tokensSince(todayIds, todayStart, complete)
+    // 费用估算:Token × 官方单价 × 倍率。
     const prices: UsagePrices = usage === undefined
       ? { inputPerM: 2, outputPerM: 8, cachePerM: 0.5, multiplier: 1 }
       : { inputPerM: usage.inputPricePerM, outputPerM: usage.outputPricePerM, cachePerM: usage.cachePricePerM, multiplier: usage.multiplier }
@@ -1620,13 +1590,12 @@ export class RemoteCommandProcessor {
     // 预算评估:只对全局报表做(机器人「用量」按发起者过滤,不代表全局花费);未设预算整体跳过。
     let budget: BudgetStatus | null = null
     if (owner === undefined && usage !== undefined && (usage.dailyBudget > 0 || usage.monthlyBudget > 0)) {
-      // 本月累计只在设了月度预算时聚合:要多回读一轮历史,不设月度预算就不付这份开销。
-      const monthCost = usage.monthlyBudget > 0
-        ? this.costOf(await this.tokensSince(items.filter((s) => (s.updatedAt ?? 0) >= monthStart), monthStart), prices).total
-        : null
-      budget = this.evaluateBudget(cost.total, monthCost)
+      const month = usage.monthlyBudget > 0 ? this.tokensSince(monthIds, monthStart, complete) : null
+      const monthCost = month ? this.costOf(month, prices).total : null
+      budget = this.evaluateBudget(cost.total, monthCost, now.getTime(), todayTokens.partial, month?.partial)
     }
     return {
+      partial: todayTokens.partial,
       todaySessions: today.length,
       totalSessions: all.length,
       todayTurns: sumTurns(today),
@@ -1655,14 +1624,14 @@ export class RemoteCommandProcessor {
    * @param monthCost 本月累计费用(元);未设月度预算时传 null。
    * @param now 参考时刻(默认当前;传入便于同一份报告内部保持一致)。
    */
-  private evaluateBudget(dayCost: number, monthCost: number | null, now = Date.now()): BudgetStatus {
+  private evaluateBudget(dayCost: number, monthCost: number | null, now: number, dayPartial: boolean, monthPartial = false): BudgetStatus {
     const usage = this.config?.get().usage
     const date = new Date(now)
     const daily = usage !== undefined && usage.dailyBudget > 0
-      ? budgetScope(usage.dailyBudget, dayCost, localDayKey(date))
+      ? budgetScope(usage.dailyBudget, dayCost, localDayKey(date), dayPartial)
       : null
     const monthly = usage !== undefined && usage.monthlyBudget > 0 && monthCost !== null
-      ? budgetScope(usage.monthlyBudget, monthCost, localMonthKey(date))
+      ? budgetScope(usage.monthlyBudget, monthCost, localMonthKey(date), monthPartial)
       : null
     const exceeded = daily?.exceeded === true || monthly?.exceeded === true
     const blocked = exceeded && usage?.onExceed === 'block'
@@ -1670,7 +1639,7 @@ export class RemoteCommandProcessor {
     const notices: Array<{ key: string; text: string }> = []
     for (const [label, scope] of [['今日', daily], ['本月', monthly]] as Array<[string, BudgetScopeStatus | null]>) {
       if (scope === null) continue
-      const money = `¥${scope.spent.toFixed(2)} / ¥${scope.limit.toFixed(2)}`
+      const money = `¥${scope.spent.toFixed(2)} / ¥${scope.limit.toFixed(2)}${scope.partial ? '（部分统计）' : ''}`
       if (scope.warn) notices.push({ key: `${label}-${scope.period}-warn`, text: `${label}已用 ${money}(${Math.round(scope.ratio * 100)}%,已达 80% 提醒线)` })
       if (scope.exceeded) {
         notices.push({
@@ -1700,7 +1669,7 @@ export class RemoteCommandProcessor {
   /** 拒绝启动任务的原因文本:写清数字与恢复方式,不做静默失败。 */
   private budgetDenyMessage(daily: BudgetScopeStatus | null, monthly: BudgetScopeStatus | null): string {
     const scope = daily?.exceeded === true ? daily : monthly
-    const label = daily?.exceeded === true ? '今日' : '本月'
+    const label = (daily?.exceeded === true ? '今日' : '本月') + (scope?.partial ? '（部分统计）' : '')
     const limit = scope?.limit ?? 0
     const spent = scope?.spent ?? 0
     return `${BUDGET_DENY_PREFIX}${label}已用 ¥${spent.toFixed(2)},上限 ¥${limit.toFixed(2)},本次任务未启动。` +
@@ -1747,7 +1716,7 @@ export class RemoteCommandProcessor {
       const r = await this.usageReport(owner)
       const fmt = (ms: number) => ms >= 60000 ? `${(ms / 60000).toFixed(1)} 分钟` : `${Math.round(ms / 1000)} 秒`
       const lines = [
-        '📊 用量统计',
+        r.partial ? '📊 用量统计（部分统计，Token 和费用可能不完整）' : '📊 用量统计',
         `今日会话:${r.todaySessions} 个(总 ${r.totalSessions} 个)`,
         `今日回合:${r.todayTurns} 次(累计 ${r.totalTurns} 次)`,
         `今日模型耗时:${fmt(r.todayLlmMs)}(累计 ${fmt(r.totalLlmMs)})`,
@@ -1794,7 +1763,7 @@ export class RemoteCommandProcessor {
   ): string {
     const tasks = this.config?.get().scheduledTasks ?? []
     const task = {
-      id: `sched-${Date.now()}`,
+      id: `sched-${randomUUID()}`,
       channel,
       userId,
       pushTarget,
@@ -1818,7 +1787,7 @@ export class RemoteCommandProcessor {
     const tasks = owner === undefined ? all : all.filter((t) => t.channel === owner.channel && normUserId(t.userId) === normUserId(owner.userId))
     if (index < 0 || index >= tasks.length) return false
     const target = tasks[index]
-    this.saveTasks(all.filter((t) => t.id !== target.id))
+    this.saveTasks(all.filter((t) => t !== target))
     return true
   }
 
@@ -1869,8 +1838,17 @@ export class RemoteCommandProcessor {
     const now = Date.now()
     const due = tasks.filter((t) => t.nextAt <= now)
     if (due.length === 0) return
-    const remaining = tasks.filter((t) => t.nextAt > now)
-    for (const task of due) {
+    for (const { id, nextAt } of due) {
+      // 上一个提交可能跨过下一轮 tick。每次从最新配置领取本次触发，在任何通知或
+      // 异步调用前同步落盘；已删除、已顺延的项跳过，保存失败则不启动。
+      const latest = this.config?.get().scheduledTasks ?? []
+      const index = latest.findIndex(item => item.id === id && item.nextAt === nextAt)
+      if (index < 0) continue
+      const task = latest[index]
+      const updated = latest.slice()
+      if (task.delay.kind === 'once') updated.splice(index, 1)
+      else updated[index] = { ...task, nextAt: this.nextFireTime(task.delay, Date.now()) }
+      this.saveTasks(updated)
       // 触发通知 + 执行任务(助手模式;完成汇报走既有机制)。
       if (this.push !== null) {
         this.push(task.channel, task.userId, `⏰ 定时任务已触发:${task.description.slice(0, 60)}`, undefined, task.pushTarget ?? undefined)
@@ -1882,27 +1860,22 @@ export class RemoteCommandProcessor {
       if (!reply.includes('任务已启动') && !reply.includes('已排队') && this.push !== null) {
         this.push(task.channel, task.userId, `⚠️ 定时任务未执行:${reply.slice(0, 300)}`, undefined, task.pushTarget ?? undefined)
       }
-      if (task.delay.kind === 'daily') {
-        remaining.push({ ...task, nextAt: this.nextFireTime(task.delay, now) })
-      }
     }
-    this.saveTasks(remaining)
   }
 
   /** 每 30 秒 tick:到期失败的队列项按指数退避自动重试 + 启动排队任务。 */
   async tickQueue(): Promise<void> {
-    const target = this.config as ConfigStore & { taskQueue?: ConfigStore['taskQueue'] }
-    if (typeof target?.taskQueue !== 'function') return
     const now = Date.now()
-    const due = target.taskQueue().filter((item) => item.status === 'failed' && item.nextAttemptAt !== null && item.nextAttemptAt <= now)
+    const due = this.queueList().filter(item => item.status === 'failed' && item.nextAttemptAt !== null && item.nextAttemptAt <= now)
     for (const entry of due) {
-      const result = await this.retryQueueEntry(entry.id).catch(() => '')
-      // 被预算闸门拦下时不再按队列节奏反复推送(阈值提醒已由通知分级发出一次)。
-      if (result !== '' && !result.startsWith(BUDGET_DENY_PREFIX) && this.push !== null) {
-        const owner = entry.sessionId === null ? undefined : this.sessions.get(entry.sessionId)?.owner
-        if (owner !== undefined && owner.pushTarget !== undefined) {
-          this.push(owner.channel, owner.userId, `🔄 任务自动重试:${entry.description.slice(0, 60)}\n${result}`, undefined, owner.pushTarget)
-        }
+      // 上一项可能等待很久，取消、退避改期和并行 tick 都可能改变这条记录。
+      if (this.startingId === entry.id || !this.queueList().some(row =>
+        row.id === entry.id && row.status === 'failed' && row.nextAttemptAt === entry.nextAttemptAt)) continue
+      const result = await this.retryQueueEntry(entry.id)
+      // 不能将旧行的内容推给后来使用同一会话的其他人。
+      if (this.push && entry.pushTarget && entry.sessionId && !result.startsWith(BUDGET_DENY_PREFIX) &&
+          !this.taskConflict(entry, entry.sessionId)) {
+        this.push(entry.channel, entry.userId, `🔄 任务自动重试:${entry.description.slice(0, 60)}\n${result}`, undefined, entry.pushTarget)
       }
     }
     await this.drainQueue()
@@ -1910,112 +1883,95 @@ export class RemoteCommandProcessor {
 
   /** 应用启动后恢复队列:上次运行中(被退出中断)的项标记为失败,等待手动重试。 */
   recoverQueue(): void {
-    const target = this.config as ConfigStore & { taskQueue?: ConfigStore['taskQueue']; upsertTaskQueueEntry?: ConfigStore['upsertTaskQueueEntry'] }
-    if (typeof target?.taskQueue !== 'function' || typeof target?.upsertTaskQueueEntry !== 'function') return
-    const now = Date.now()
-    const activities = this.activityStore()
-    for (const entry of target.taskQueue()) {
-      if (entry.status === 'running') {
-        target.upsertTaskQueueEntry({ ...entry, status: 'failed', nextAttemptAt: null, error: '应用退出导致任务中断', updatedAt: now })
-        // 对应活动行一并收摊:任务已随上次退出中断,不能继续标为「运行中」
-        // (事件中枢只负责它自己派生的行,recordTask 写的显式行由这里收尾)。
-        if (activities !== null && entry.sessionId !== null) {
-          const row = activities.activities().find((item) => item.sessionId === entry.sessionId && item.status === 'running')
-          if (row !== undefined) activities.upsertActivity({ ...row, status: 'failed', lastEvent: '应用退出导致任务中断', updatedAt: now })
-        }
+    const store = this.queueStore()
+    if (!store) return
+    for (const entry of store.taskQueue()) {
+      if (entry.status !== 'running') continue
+      const failed = {
+        ...entry, status: 'failed' as const, nextAttemptAt: null, attempts: entry.attempts + 1,
+        error: '应用退出导致任务中断', updatedAt: Date.now(),
       }
+      // 旧数据的活动或历史可能属于同一会话的另一任务。冲突时只更新队列，保留核对依据。
+      if (!entry.sessionId || this.taskConflict(entry, entry.sessionId)) store.upsertTaskQueueEntry(failed)
+      else this.recordTask(failed)
     }
   }
 
   /** 队列列表(供网关查询)。 */
-  queueList(): Array<{ id: string; description: string; sessionId: string | null; status: string; attempts: number; maxAttempts: number; nextAttemptAt: number | null; error?: string; workspace: string | null; source: string; channel: string; userId: string; createdAt: number; updatedAt: number }> {
-    const target = this.config as ConfigStore & { taskQueue?: ConfigStore['taskQueue'] }
-    return typeof target?.taskQueue === 'function' ? target.taskQueue() : []
+  queueList(): TaskQueueEntry[] {
+    return this.queueStore()?.taskQueue() ?? []
   }
 
-  /** 取消队列项:标记取消并停止对应会话。 */
-  async cancelQueueEntry(id: string): Promise<string> {
-    const target = this.config as ConfigStore & { taskQueue?: ConfigStore['taskQueue']; upsertTaskQueueEntry?: ConfigStore['upsertTaskQueueEntry'] }
-    if (typeof target?.taskQueue !== 'function' || typeof target?.upsertTaskQueueEntry !== 'function') return '队列不可用'
-    const entry = target.taskQueue().find((item) => item.id === id)
-    if (entry === undefined) return '未找到该队列项。'
-    if (entry.sessionId !== null) {
-      await this.backgroundRpc('session.cancel', { sessionId: entry.sessionId }).catch(() => {})
+  /** 会话可能已复用，只有正在执行的这一行可以发 session.cancel。 */
+  private async cancelTask(entry: TaskQueueEntry): Promise<void> {
+    const state = entry.sessionId ? this.sessions.get(entry.sessionId) : undefined
+    const attempt = state?.activeTask
+    const running = entry.status === 'running' && attempt?.entry.id === entry.id
+    if (running && state && entry.sessionId) {
+      // session.cancel 的响应可能早于被取消回合的 turn/end。
+      if (attempt.turn !== undefined) state.lastTaskTurn = attempt.turn
+      delete state.activeTask
+      this.stopLiveView(entry.sessionId)
     }
-    target.upsertTaskQueueEntry({ ...entry, status: 'cancelled', nextAttemptAt: null, updatedAt: Date.now() })
+    const cancelled = { ...entry, status: 'cancelled' as const, nextAttemptAt: null, updatedAt: Date.now() }
+    if (running) {
+      this.recordTask(cancelled)
+      await this.backgroundRpc('session.cancel', { sessionId: entry.sessionId }).catch(() => {})
+    } else {
+      this.queueStore()?.upsertTaskQueueEntry(cancelled)
+    }
+  }
+
+  async cancelQueueEntry(id: string): Promise<string> {
+    const store = this.queueStore()
+    if (!store) return '队列不可用'
+    const entry = store.taskQueue().find(item => item.id === id)
+    if (!entry) return '未找到该队列项。'
+    if (entry.status === 'completed') return '该任务已完成。'
+    await this.cancelTask(entry)
     void this.drainQueue().catch(() => {})
     return `已取消:${entry.description.slice(0, 60)}`
   }
 
-  /** 清空调用者自己的未结束队列项(运行中/排队/失败):解除卡死的 running 行,恢复串行执行。 */
+  /** 清空调用者自己的未结束队列项(运行中/排队/失败)。 */
   private cmdClearQueue(owner: Pick<SessionOwner, 'channel' | 'userId'>): string {
-    const target = this.config as ConfigStore & { taskQueue?: ConfigStore['taskQueue']; upsertTaskQueueEntry?: ConfigStore['upsertTaskQueueEntry'] }
-    if (typeof target?.taskQueue !== 'function' || typeof target?.upsertTaskQueueEntry !== 'function') return '队列不可用'
-    const entries = target.taskQueue().filter((e) =>
+    const store = this.queueStore()
+    if (!store) return '队列不可用'
+    const entries = store.taskQueue().filter((e) =>
       (e.status === 'running' || e.status === 'queued' || e.status === 'failed') &&
       e.channel === owner.channel && normUserId(e.userId) === normUserId(owner.userId))
     if (entries.length === 0) return '没有待清理的队列项(仅清理你本人未结束的任务)。'
-    for (const entry of entries) {
-      if (entry.sessionId !== null) {
-        void this.backgroundRpc('session.cancel', { sessionId: entry.sessionId }).catch(() => {})
-      }
-      target.upsertTaskQueueEntry({ ...entry, status: 'cancelled', nextAttemptAt: null, updatedAt: Date.now() })
-    }
-    void this.drainQueue().catch(() => {})
+    void Promise.all(entries.map(entry => this.cancelTask(entry))).then(() => this.drainQueue())
+      .catch(error => console.warn('[queue] 清理失败', String(error)))
     return `已清空 ${entries.length} 个队列项(运行中/排队/失败的任务已取消),队列恢复可继续。`
   }
 
   /** 立即重试队列项(手动或自动)。 */
   async retryQueueEntry(id: string): Promise<string> {
-    const target = this.config as ConfigStore & { taskQueue?: ConfigStore['taskQueue']; upsertTaskQueueEntry?: ConfigStore['upsertTaskQueueEntry'] }
-    if (typeof target?.taskQueue !== 'function' || typeof target?.upsertTaskQueueEntry !== 'function') return '队列不可用'
-    const entry = target.taskQueue().find((item) => item.id === id)
-    if (entry === undefined) return '未找到该队列项。'
-    if (entry.status !== 'failed' && entry.status !== 'cancelled') return '只有失败或已取消的任务可以重试。'
-    if (entry.sessionId === null) return '该队列项没有关联会话,无法重试。'
-    if (entry.attempts >= entry.maxAttempts && entry.status === 'failed') {
-      // 已达上限:清掉待重试时间,避免 tickQueue 每轮都把它当"到期项"重复取出。
-      if (entry.nextAttemptAt !== null) {
-        target.upsertTaskQueueEntry({ ...entry, nextAttemptAt: null, updatedAt: Date.now() })
-      }
+    const store = this.queueStore()
+    if (!store) return '队列不可用'
+    const entries = store.taskQueue()
+    const entry = entries.find(item => item.id === id)
+    if (!entry) return '未找到该队列项。'
+    if (this.startingId === id || (entry.status !== 'failed' && entry.status !== 'cancelled')) return '只有失败或已取消的任务可以重试。'
+    if (!entry.sessionId || this.taskConflict(entry, entry.sessionId)) {
+      const error = '任务缺少关联会话或归属不匹配，无法重试。请核对原任务。'
+      store.upsertTaskQueueEntry({ ...entry, status: 'failed', error, nextAttemptAt: null, updatedAt: Date.now() })
+      return error
+    }
+    if (entry.attempts > entry.maxAttempts && entry.status === 'failed') {
+      if (entry.nextAttemptAt !== null) store.upsertTaskQueueEntry({ ...entry, nextAttemptAt: null, updatedAt: Date.now() })
       return `已达到最大重试次数(${entry.maxAttempts}),不再自动重试。`
     }
-    // 串行执行:已有任务运行中时,重试也进入排队。
-    if (target.taskQueue().some((item) => item.status === 'running' && item.id !== id)) {
-      target.upsertTaskQueueEntry({ ...entry, status: 'queued', nextAttemptAt: null, updatedAt: Date.now() })
+    if (this.startingId !== null || entries.some(item => item.status === 'running')) {
+      store.upsertTaskQueueEntry({ ...entry, status: 'queued', nextAttemptAt: null, updatedAt: Date.now() })
       return '已有任务在运行,重试已排队,将串行执行。'
     }
-    // 预算闸门:重试同样是新的花费。被拒时按 5 分钟退避,避免每轮 tick 都重试并重复推送。
-    const denied = await this.budgetDenyReason()
-    if (denied !== null) {
-      target.upsertTaskQueueEntry({ ...entry, error: denied, nextAttemptAt: Date.now() + BUDGET_RETRY_BACKOFF_MS, updatedAt: Date.now() })
-      return denied
-    }
-    target.upsertTaskQueueEntry({ ...entry, status: 'running', nextAttemptAt: null, updatedAt: Date.now() })
-    try {
-      await this.harness.client().rpc('session.prompt', {
-        sessionId: entry.sessionId,
-        mode: 'queue',
-        content: [{ type: 'text', text: this.withModePrompt('task', this.withWorkspaceMemory(entry.workspace, entry.description)) }],
-      })
-      this.appendAudit({ time: Date.now(), type: 'task.retried', sessionId: entry.sessionId ?? undefined, activityId: `activity-${entry.id.replace(/^queue-/, '')}`, detail: `重试任务:${entry.description.slice(0, 120)}` })
-      return `已重新执行:${entry.description.slice(0, 60)}`
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      // 重试启动本身也失败:与另外两条失败路径同一节奏累计尝试次数并排下一次退避,
-      // 否则该行的 nextAttemptAt 恒为 null,自动重试从此不再触发。
-      const attempts = entry.attempts + 1
-      const delay = taskRetryDelay(attempts, entry.maxAttempts)
-      target.upsertTaskQueueEntry({
-        ...entry,
-        status: 'failed',
-        attempts,
-        error: message.slice(0, 500),
-        nextAttemptAt: delay === null ? null : Date.now() + delay,
-        updatedAt: Date.now(),
-      })
-      return `重试失败:${message}`
-    }
+    const result = await this.startTask(entry, 'retry')
+    if ('error' in result) return result.error.startsWith(BUDGET_DENY_PREFIX) ? result.error : `重试失败:${result.error}`
+    const taskId = this.taskHistoryFor(entry)?.id ?? entry.id.replace(/^queue-/, '')
+    this.appendAudit({ time: Date.now(), type: 'task.retried', sessionId: result.sessionId, activityId: `activity-${taskId}`, detail: `重试任务:${entry.description.slice(0, 120)}` })
+    return `已重新执行:${entry.description.slice(0, 60)}`
   }
 
   private async cmdCancel(owner: Pick<SessionOwner, 'channel' | 'userId'>, sessionId: string): Promise<string> {
@@ -2300,26 +2256,29 @@ export class RemoteCommandProcessor {
     }
   }
 
-  private async cmdRetry(key: string, ctxKey: string, taskId: string, pushTarget?: { scope: string; targetId: string }): Promise<string> {
+  private async cmdRetry(key: string, taskId: string): Promise<string> {
     const owner = this.ownerFromKey(key)
-    // 优先命中调度队列(失败/取消项可立即重试,保留退避状态)。
-    const queueEntry = this.queueList().find((item) => item.id === taskId || item.sessionId === taskId)
-    if (queueEntry !== undefined) {
-      if (queueEntry.channel !== owner.channel || normUserId(queueEntry.userId) !== normUserId(owner.userId)) {
-        return '该任务不是由你发起,无权重试。'
+    const entries = this.queueList()
+    // 任务 ID 优先。复用会话存在多条可重试记录时不猜测，也不把历史描述当新命令解析。
+    let entry = entries.find(row => row.id === taskId || row.id === `queue-${taskId}`)
+    if (!entry) {
+      const history = this.config?.get().taskHistory?.find(row => row.id === taskId)
+      if (history) entry = entries.find(row => row.sessionId === history.sessionId && this.taskHistoryFor(row)?.id === taskId)
+    }
+    if (!entry) {
+      const matches = entries.filter(row => row.sessionId === taskId && row.channel === owner.channel &&
+        normUserId(row.userId) === normUserId(owner.userId))
+      const retryable = matches.filter(row => row.status === 'failed' || row.status === 'cancelled')
+      if (retryable.length > 1) {
+        const choices = retryable.slice(0, 5).map(row => `重试 ${row.id}（${row.description.slice(0, 40)}）`)
+        return ['该会话有多条可重试任务，请指定任务 ID。', ...choices].join('\n')
       }
-      if (queueEntry.status !== 'failed' && queueEntry.status !== 'cancelled') return '该任务未失败或未取消,无需重试。'
-      return this.retryQueueEntry(queueEntry.id)
+      entry = retryable[0] ?? matches[0]
     }
-    if (this.config === undefined) return '任务记录不可用'
-    const task = (this.config.get().taskHistory ?? []).find((item) => item.id === taskId || item.sessionId === taskId)
-    if (task === undefined) return `未找到任务「${taskId}」。发送「会话」查看会话 ID，再发送「重试 <会话id>」。`
-    if (task.sessionId !== null) {
-      const denied = this.assertOwnership(owner, task.sessionId)
-      if (denied !== null) return denied
-    }
-    if (task.status !== 'failed' && task.status !== 'cancelled') return '只有失败或已取消的任务可以重试。'
-    return this.cmdRun(key, ctxKey, task.description, pushTarget)
+    if (!entry) return `未找到任务「${taskId}」。发送「会话」查看会话 ID，再发送「重试 <会话id>」。`
+    if (entry.channel !== owner.channel || normUserId(entry.userId) !== normUserId(owner.userId)) return '该任务不是由你发起,无权重试。'
+    if (entry.status !== 'failed' && entry.status !== 'cancelled') return '该任务未失败或未取消,无需重试。'
+    return this.retryQueueEntry(entry.id)
   }
 
   private async cmdRun(
@@ -2329,7 +2288,7 @@ export class RemoteCommandProcessor {
     pushTarget?: { scope: string; targetId: string },
   ): Promise<string> {
     if (description === '') return '任务描述不能为空,示例:任务 分析这个仓库的架构'
-    // 预算闸门:超限且动作为 block 时在这里挡住新任务(含定时任务与「重试」,都走本方法)。
+    // 新任务和定时任务在入队前检查预算，排队与重试在 startTask 中重新检查。
     const denied = await this.budgetDenyReason()
     if (denied !== null) return denied
     const parsed = parseTaskOptions(description)
@@ -2378,69 +2337,22 @@ export class RemoteCommandProcessor {
         }
         workspaceId = found.workspaceId
       }
-      // 串行执行:已有任务运行中时,新任务入队等待。
-      if (this.queueList().some((item) => item.status === 'running')) {
-        this.enqueueQueuedTask(key, taskText, pushTarget, cwd ?? workspaceId)
+      const entry = this.newTask(key, taskText, pushTarget, workspaceId ?? cwd)
+      const store = this.queueStore()
+      if (store && (this.startingId !== null || store.taskQueue().some(row => row.status === 'running'))) {
+        store.upsertTaskQueueEntry(entry)
+        this.appendAudit({ time: entry.createdAt, type: 'task.queued', detail: `任务排队:${taskText.slice(0, 120)}` })
         return '已有任务在运行，新任务已排队。当前任务结束后会自动开始。'
       }
-      // 无工作区的任务合并到"默认任务会话"(每用户一条,复用;「任务 新:」另起)。
-      // 会话保持独立可避免历史列表被一次性任务刷屏,也让任务有持续上下文。
-      let sessionId: string
+      const result = await this.startTask(entry, 'new', forceNewSession)
+      if ('error' in result) {
+        void this.drainQueue().catch(() => {})
+        return `启动失败:${result.error}`
+      }
+      const { sessionId } = result
       const broadcastNote = pushTarget === undefined
         ? ''
         : '\n💡 推送原则:机器人只在 进入/查询/审批/完成/失败 时推送;想看任务过程发「播报」开启现场进展,或「进展 <会话id>」随时查看'
-      if (workspaceId === null && cwd === null) {
-        const existing = this.defaultTaskSessions.get(key)
-        if (existing !== undefined && !forceNewSession && await this.taskSessionUsable(existing)) {
-          sessionId = existing
-        } else {
-          // 记录缺失或已失效(重启后旧会话被归档/删除):另起一段并更新持久化。
-          if (existing !== undefined) {
-            this.defaultTaskSessions.delete(key)
-            this.persistTaskDefaults()
-          }
-          const created = await client.rpc<{ sessionId: string }>('session.create', {})
-          sessionId = created.sessionId
-          if (!forceNewSession) {
-            this.defaultTaskSessions.set(key, sessionId)
-            this.persistTaskDefaults()
-          }
-        }
-      } else {
-        const payload: Record<string, unknown> = {}
-        if (workspaceId !== null) payload.workspaceId = workspaceId
-        else if (cwd !== null) payload.cwd = cwd
-        const created = await client.rpc<{ sessionId: string }>('session.create', payload)
-        sessionId = created.sessionId
-      }
-      if (this.sessions.get(sessionId)?.owner === undefined) {
-        this.session(sessionId).owner = { ...this.ownerFromKey(key), pushTarget, kind: 'task' }
-      } else {
-        const owner = this.sessions.get(sessionId)?.owner!
-        if (pushTarget !== undefined) owner.pushTarget = pushTarget
-      }
-      this.session(sessionId).taskDescription = taskText
-      if (pushTarget !== undefined) this.startLiveView(sessionId, false)
-      this.recordTask({ description: taskText, sessionId, workspace: cwd ?? workspaceId, status: 'running' })
-      this.enqueueTaskRun(taskText, sessionId, cwd ?? workspaceId)
-      try {
-        await client.rpc('session.prompt', {
-          sessionId,
-          mode: 'queue',
-          content: [{ type: 'text', text: this.withModePrompt('task', this.withWorkspaceMemory(cwd, taskText)) }],
-        })
-      } catch (error) {
-        // prompt 抛错:队列项已置 running,必须回写 failed——否则 drainQueue 见 running 即返回、
-        // tickQueue 只重试 failed,一次 harness 抖动就永久卡死后续排队任务。
-        const message = error instanceof Error ? error.message : String(error)
-        this.syncQueueFromTask(
-          { id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, description: taskText, sessionId, status: 'failed', attempts: 1, error: message },
-          { sessionId, status: 'failed', error: message },
-          Date.now(),
-        )
-        throw error
-      }
-      this.autoRenameSession(sessionId, taskText)
       const mergedPath = workspaceId === null && cwd === null
       const extra = mergedPath
         ? `${broadcastNote}\n(无工作区任务自动归入本默认任务会话并复用;发「任务 新:描述」可另起一段)`.trim()
@@ -2715,7 +2627,7 @@ export class RemoteCommandProcessor {
         else if (owner.pushTarget === undefined) owner.pushTarget = pushTarget
       }
       // 纯对话与工作区助手对话都注册回复推送;队列任务不注册(走任务完成汇报)。
-      const isQueueTask = this.sessions.get(ctx.sessionId)?.taskDescription !== undefined
+      const isQueueTask = this.sessions.get(ctx.sessionId)?.activeTask !== undefined
       if (!isQueueTask) {
         this.session(ctx.sessionId).chatReply = {
           channel: owner.channel,
@@ -2825,51 +2737,15 @@ export class RemoteCommandProcessor {
     }
   }
 
-  /** 同一个长会话按本地日期拆分，避免昨天的用量挤占今天的预算。 */
-  private tokenBucket(state: SessionState, time: unknown): ModelTokens {
-    const when = new Date(typeof time === 'number' ? time : Date.now())
-    const day = when.setHours(0, 0, 0, 0)
-    const model = state.currentModel ?? { provider: '未知', model: '未知' }
-    const key = `${day}:${model.provider}/${model.model}`
-    const buckets = state.tokenUsage ??= new Map()
-    let bucket = buckets.get(key)
-    if (!bucket) {
-      bucket = { ...model, day, input: 0, output: 0, cache: 0, calls: 0 }
-      buckets.set(key, bucket)
-      evictOldest(buckets, 128)
-    }
-    return bucket
-  }
-
   /** 会话事件:任务汇报 + 对话回复(流式/整段)+ Token 累计 + 模型记录。 */
   private handleSessionEvent(payload: Record<string, unknown>): void {
     const sessionId = String(payload.sessionId ?? '')
     const owner = this.sessions.get(sessionId)?.owner
     if (!isRecord(payload.event)) return
-    const { type, data, time } = payload.event
-    const header = isRecord(data) && isRecord(data.header) ? data.header.config : undefined
-    const chunk = isRecord(data) && isRecord(data.chunk) ? data.chunk : undefined
-    if (type === 'request/header' && isRecord(header) &&
-        typeof header.provider === 'string' && typeof header.model === 'string') {
-      const state = this.session(sessionId)
-      state.currentModel = { provider: header.provider, model: header.model }
-      state.streamedUsage = false
-      this.tokenBucket(state, time).calls++
-    }
-    // rc.4 的完整消息包含 usage。兼容实时 usage 帧，两个来源同时出现只记一次。
-    const usage = type === 'assistant/message' && isRecord(data) ? data.usage
-      : type === 'assistant/chunk' && chunk?.type === 'usage' ? chunk.usage : undefined
-    if (isRecord(usage)) {
-      const state = this.session(sessionId)
-      if (type !== 'assistant/message' || !state.streamedUsage) {
-        const bucket = this.tokenBucket(state, time)
-        bucket.input += typeof usage.inputTokens === 'number' ? usage.inputTokens : 0
-        bucket.output += typeof usage.outputTokens === 'number' ? usage.outputTokens : 0
-        bucket.cache += typeof usage.cacheReadTokens === 'number' ? usage.cacheReadTokens : 0
-        this.invalidateUsageReport()
-      }
-      state.streamedUsage = type === 'assistant/chunk'
-    }
+    const { type, data } = payload.event
+    const usageChunk = type === 'assistant/chunk' && isRecord(data) && isRecord(data.chunk) && data.chunk.type === 'usage'
+    if ((type === 'step/start' || type === 'request/header' || usageChunk || type === 'assistant/message') &&
+        this.sessionUsage(sessionId).live(payload.event)) this.invalidateUsageReport()
     if (type === 'turn/end') {
       this.invalidateUsageReport()
       const budget = this.config?.get().usage
@@ -2881,77 +2757,53 @@ export class RemoteCommandProcessor {
     if (owner === undefined) return
     // 纯对话(kind chat)与「工作区助手对话」(kind task 但非队列任务)统一按聊天回合处理:
     // chunk 流式/整段缓冲,回合结束推送回复;队列任务走任务汇报与队列同步。
-    const isQueueTask = this.sessions.get(sessionId)?.taskDescription !== undefined
-    if (owner.kind === 'chat' || !isQueueTask) {
+    const state = this.sessions.get(sessionId)!
+    const attempt = state.activeTask
+    if (owner.kind === 'chat' || !attempt) {
       if (!this.handleChatTransport(sessionId, owner, payload.event)) {
         this.handleChatEvent(sessionId, owner, payload.event)
       }
       return
     }
-    // 队列任务:现场播报素材(工具动作 + 助手文本);回合结束自动停止。
+    // rc.4 的 user/message.source.rpcId 对应 prompt.requestId。其他客户端在同会话
+    // 排入的回合不能结束这条任务；兼容只有 turn/end 的旧帧。
+    const turn = isRecord(data) && typeof data.turn === 'number' ? data.turn : undefined
+    const seq = payload.event.seq
+    if (typeof seq === 'number' && seq <= (state.lastTaskEndSeq ?? -1)) return
+    if (turn !== undefined && turn <= (state.lastTaskTurn ?? -1)) return
+    if (type === 'turn/start') {
+      attempt.turn = turn
+      attempt.matchedRequest = undefined
+    }
+    if (type === 'user/message' && isRecord(data) && isRecord(data.source) && typeof data.source.rpcId === 'string') {
+      attempt.matchedRequest = attempt.matchedRequest || data.source.rpcId === attempt.requestId
+    }
+    if (attempt.matchedRequest === false || (attempt.turn !== undefined && turn !== undefined && turn !== attempt.turn)) return
     if (owner.pushTarget !== undefined) this.accumulateLive(sessionId, payload.event)
-    if (payload.event.type !== 'turn/end') return
+    if (type !== 'turn/end') return
+    if (typeof seq === 'number') state.lastTaskEndSeq = seq
+    if (turn !== undefined) state.lastTaskTurn = turn
     const failure = turnEndFailure(payload.event)
     const failed = failure !== null
     const message = failure?.message ?? ''
     const isTransport = failure?.isTransport ?? false
-    // 会话被取消(harness 以 reason.kind='aborted' 收尾,如用户点了「停止」):既不是失败
-    // 也不是完成——记成「已完成」会让用户以为自己没停掉,记成「失败」又平白报错。
-    const reason = isRecord(payload.event.data) && isRecord(payload.event.data.reason) ? payload.event.data.reason : {}
-    const aborted = !failed && reason.kind === 'aborted'
-    const endStatus: 'cancelled' | 'failed' | 'completed' = failed ? 'failed' : aborted ? 'cancelled' : 'completed'
-    // TRANSPORT 中断(模型流错误,如中转站读取超时/流式通道不稳):同会话自动重试一次。
-    if (isTransport && this.sessions.get(sessionId)?.retriedTransport !== true) {
-      this.session(sessionId).retriedTransport = true
-      const description = this.sessions.get(sessionId)?.taskDescription
-      if (description !== undefined && this.push !== null) {
-        this.push(owner.channel, owner.userId, '⚠️ 任务因模型流中断,正在自动重试一次…(仍失败常见于中转站:上游读取超时/流式不稳/风控截断)', undefined, owner.pushTarget)
-        void this.backgroundRpc('session.prompt', {
-          sessionId,
-          mode: 'queue',
-          content: [{ type: 'text', text: this.withModePrompt('task', description) }],
-        }).catch(() => {})
-        return
-      }
-    }
-    // 队列状态同步:成功完成也必须落库并放行队列(否则队列会一直卡「运行中」,后续任务全部积压)。
-    const queueDescription = this.sessions.get(sessionId)?.taskDescription
-    if (queueDescription !== undefined) {
-      const queueNow = Date.now()
-      const prevHistory = (this.config?.get().taskHistory ?? []).find((item) => item.sessionId === sessionId)
-      this.syncQueueFromTask(
-        {
-          id: prevHistory?.id ?? `task-${queueNow}-${Math.random().toString(36).slice(2, 8)}`,
-          description: queueDescription,
-          sessionId,
-          status: endStatus,
-          attempts: prevHistory?.attempts ?? 1,
-          ...(failed && message !== '' ? { error: message } : {}),
-        },
-        { sessionId, status: endStatus, ...(failed && message !== '' ? { error: message } : {}) },
-        queueNow,
-      )
-    }
-    if (!this.reportChannels.has(owner.channel)) {
-      void this.drainQueue().catch(() => {})
+    const aborted = isRecord(data) && isRecord(data.reason) && data.reason.kind === 'aborted'
+    // 模型流中断只即时重放一次。新尝试有独立身份，旧请求迟到的异常不能改写它。
+    if (isTransport && !attempt.transportRetry && attempt.entry.attempts === 1) {
+      const next = { entry: attempt.entry, requestId: randomUUID(), transportRetry: true }
+      state.activeTask = next
+      void this.submitTask(next).catch(error => {
+        if (state.activeTask !== next) return
+        const reason = this.submissionFailed(next, error)
+        if (this.reportChannels.has(owner.channel)) {
+          this.push?.(owner.channel, owner.userId, `❌ 任务重试失败(会话 ${sessionId})\n${reason.slice(0, 200)}`, undefined, owner.pushTarget)
+        }
+      })
+      this.push?.(owner.channel, owner.userId, '⚠️ 任务因模型流中断,正在自动重试一次…(仍失败常见于中转站:上游读取超时/流式不稳/风控截断)', undefined, owner.pushTarget)
       return
     }
-    // 去重:同一会话同一描述任务的完成/失败汇报 5 分钟内只推一次
-    // (默认任务会话会被多个不同任务复用,去重键必须带描述,否则后一个任务的 ✅ 会被吞)。
-    const now = Date.now()
-    const reportKey = `${sessionId}|${(queueDescription ?? '').slice(0, 60)}`
-    const record = this.lastTurnReports.get(reportKey) ?? { done: 0, fail: 0 }
-    // 取消与失败共用「未成功」窗口去重:用户连点停止不会刷屏。
-    const last = failed || aborted ? record.fail : record.done
-    if (now - last < 5 * 60 * 1000) return
-    if (failed || aborted) record.fail = now
-    else record.done = now
-    this.lastTurnReports.set(reportKey, record)
-    if (this.lastTurnReports.size > 300) {
-      const oldest = this.lastTurnReports.keys().next().value as string | undefined
-      if (oldest !== undefined) this.lastTurnReports.delete(oldest)
-    }
-    this.recordTask({ sessionId, status: endStatus, ...(failed && message !== '' ? { error: message } : {}) })
+    this.finishTask(attempt, failed ? 'failed' : aborted ? 'cancelled' : 'completed', message || undefined)
+    if (!this.reportChannels.has(owner.channel)) return
     const text = aborted
       ? `⏹️ 任务已停止(会话 ${sessionId})\n发送「打开 ${sessionId}」查看已有结果`
       : failed
@@ -2962,8 +2814,6 @@ export class RemoteCommandProcessor {
           `\n发送「打开 ${sessionId}」查看详情`
         : `✅ 任务完成(会话 ${sessionId})\n发送「打开 ${sessionId}」查看结果`
     if (this.push !== null) this.push(owner.channel, owner.userId, text, undefined, owner.pushTarget)
-    // 任务结束:启动下一个排队任务(串行执行)。
-    void this.drainQueue().catch(() => {})
   }
 
   /** 对话回合事件:chunk 增量实时流出(QQ 私聊流式)或缓冲;turn/end 收尾。 */
@@ -3203,9 +3053,16 @@ export class RemoteCommandProcessor {
   private session(id: string): SessionState {
     let s = this.sessions.get(id)
     if (s === undefined) {
+      // 活跃任务必须留到 turn/end；否则无法再配对，整条串行队列都会被阻塞。
+      if (this.sessions.size >= 500) {
+        for (const [key, state] of this.sessions) {
+          if (state.activeTask) continue
+          this.sessions.delete(key)
+          break
+        }
+      }
       s = {}
       this.sessions.set(id, s)
-      evictOldest(this.sessions, 500)
     }
     return s
   }

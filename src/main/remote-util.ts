@@ -78,13 +78,12 @@ export function turnEndFailure(ev: Record<string, unknown>): { message: string; 
   const data = isRecord(ev.data) ? ev.data : {}
   const reason = isRecord(data.reason) ? data.reason : {}
   const detail = reason.error ?? reason.failure
-  const message = typeof detail === 'object' && detail !== null && typeof (detail as { message?: unknown }).message === 'string'
-    ? (detail as { message: string }).message
-    : typeof reason.message === 'string'
-      ? reason.message
-      : ''
+  const message = isRecord(detail) && typeof detail.message === 'string'
+    ? detail.message : typeof reason.message === 'string' ? reason.message : ''
   const failed = reason.kind === 'error'
-  const isTransport = failed && (reason.code === 'TRANSPORT' || (message !== '' && message.includes('finish_reason')))
+  // rc.4 将失败信息放在 reason.error 中，旧事件可能直接给出 reason.code。
+  const code = isRecord(detail) && typeof detail.code === 'string' ? detail.code : reason.code
+  const isTransport = failed && (code === 'TRANSPORT' || message.includes('finish_reason'))
   return failed ? { message, isTransport, failed } : null
 }
 

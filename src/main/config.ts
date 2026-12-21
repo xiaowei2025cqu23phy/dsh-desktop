@@ -184,15 +184,6 @@ export interface ActivityRecord {
   updatedAt: number
 }
 
-export interface WorkspaceMemory {
-  enabled: boolean
-  summary: string
-  conventions: string
-  commands: string
-  notes: string
-  updatedAt: number
-}
-
 export interface AuditEntry {
   id: string
   time: number
@@ -266,6 +257,11 @@ export interface AppConfig {
   taskHistory: Array<{
     id: string
     description: string
+    /** 旧版历史没有属主。新记录用于重启后与队列交叉核对，包括非默认会话。 */
+    channel?: string
+    userId?: string
+    /** 仅旧版队列与历史 ID 各自生成时需要显式关联。 */
+    queueId?: string
     sessionId: string | null
     status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
     attempts: number
@@ -278,8 +274,6 @@ export interface AppConfig {
   taskQueue: TaskQueueEntry[]
   /** 跨入口统一活动记录。 */
   activities: ActivityRecord[]
-  /** 工作区路径到本地记忆的映射。 */
-  workspaceMemories: Record<string, WorkspaceMemory>
   /** 本地审计时间线,不含模型请求正文。 */
   auditLog: AuditEntry[]
 }
@@ -362,7 +356,6 @@ const DEFAULTS: AppConfig = {
   notifications: { enabled: true, approval: true, question: true, taskDone: true, taskFail: true, update: true, quietHoursEnabled: false, quietStart: 22, quietEnd: 8, urgentBypassQuiet: true },
   taskQueue: [],
   activities: [],
-  workspaceMemories: {},
   auditLog: [],
 }
 
@@ -423,6 +416,8 @@ function prepare(raw: unknown, repair = false): AppConfig {
   }
   const config = merge(structuredClone(DEFAULTS), structuredClone(raw) as Partial<AppConfig>)
   Reflect.deleteProperty(config, 'preview')
+  // 工作区记忆已撤下。只清理这一旧分区，保留机器人角色、会话映射与工作区路径。
+  Reflect.deleteProperty(config, 'workspaceMemories')
   // 兼容曾把定时任务数组写成 {0:...} 的旧版本。
   if (record(config.scheduledTasks)) config.scheduledTasks = Object.values(config.scheduledTasks) as AppConfig['scheduledTasks']
   checkShape(config, DEFAULTS)
@@ -453,7 +448,7 @@ function prepare(raw: unknown, repair = false): AppConfig {
   }
   if (![...remote.presetWorkspaceRoots, ...config.namedChatSessions].every(v => typeof v === 'string') ||
       ![...Object.values(config.chatSessions), ...Object.values(config.defaultTaskSessions),
-        ...Object.values(config.workspaceMemories), ...config.activities, ...config.auditLog,
+        ...config.activities, ...config.auditLog,
         ...config.taskQueue, ...config.taskHistory].every(record)) throw new Error('配置列表格式无效')
   for (const task of config.scheduledTasks) {
     if (!record(task) || !record(task.delay) || !Number.isFinite(task.nextAt) || typeof task.description !== 'string' ||
@@ -608,7 +603,7 @@ export class ConfigStore {
     if (!record(raw)) throw new Error('文件内容不是配置对象')
     const patch = portableSettings(raw)
     if (mode === 'local') {
-      for (const key of ['harness', 'appearance', 'usage', 'bot', 'workspaceMemories', 'scheduledTasks',
+      for (const key of ['harness', 'appearance', 'usage', 'bot', 'scheduledTasks',
         'chatSessions', 'defaultTaskSessions', 'namedChatSessions', 'taskHistory']) {
         if (Object.hasOwn(raw, key)) patch[key] = raw[key]
       }
@@ -653,11 +648,6 @@ export class ConfigStore {
   /** 审计时间线列表(SQLite)。 */
   auditList(): AuditEntry[] {
     return this.db.auditList()
-  }
-
-  /** 读取指定工作区的本地记忆。 */
-  memory(path: string): WorkspaceMemory {
-    return this.config.workspaceMemories[path] ?? { enabled: false, summary: '', conventions: '', commands: '', notes: '', updatedAt: 0 }
   }
 
   /** 任务调度队列(按创建时间排序,活跃项在前;SQLite)。 */

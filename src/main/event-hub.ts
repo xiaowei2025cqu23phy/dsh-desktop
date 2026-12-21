@@ -180,6 +180,8 @@ export class EventHub {
     const data = isRecord(event.data) ? event.data : {}
     switch (type) {
       case 'turn/start':
+        // 默认任务会话会复用。上一回合的显式活动 ID 不属于本次任务。
+        this.derived.delete(sessionId)
         this.patchActivity(sessionId, { status: 'running', lastEvent: '回合开始' })
         return
       case 'user/message':
@@ -224,7 +226,7 @@ export class EventHub {
   /**
    * 写入派生活动。
    *
-   * 同会话已有显式行(recordTask 写的)时**只更新状态**,标题 / 工作区 / 最近事件仍归它维护,
+   * 同会话已有显式任务时仅同步等待和运行状态，结束由命令处理器匹配本次尝试后写入。
    * 两边不互相覆盖;没有任何行时才用 `activity-live-<会话id>` 建派生行。
    *
    * @param create 该事件能否代表「会话正在活动」。false 时只更新已有行,不新建
@@ -241,7 +243,9 @@ export class EventHub {
     let needsInsert = false
     if (state === undefined) {
       // 首次见到该会话:只查一次已有活动行(显式行优先;上次运行留下的派生行沿用同一 id)。
-      const existing = store.activities().find((item) => item.sessionId === sessionId)
+      const rows = store.activities().filter(item => item.sessionId === sessionId)
+      const existing = rows.find(item => !item.id.startsWith(DERIVED_ID_PREFIX) &&
+        (item.status === 'running' || item.status === 'waiting')) ?? rows.find(item => item.id.startsWith(DERIVED_ID_PREFIX))
       if (existing === undefined && !create) return
       needsInsert = existing === undefined
       state = existing === undefined
@@ -264,6 +268,10 @@ export class EventHub {
     }
     // 显式行只同步状态;派生行的标题/最近事件由事件流维护。
     const status = patch.status ?? state.status
+    if (state.explicit && status !== 'waiting' && status !== 'running') {
+      this.derived.delete(sessionId)
+      return
+    }
     const title = state.explicit ? state.title : patch.title ?? state.title
     const lastEvent = state.explicit ? state.lastEvent : patch.lastEvent ?? state.lastEvent
     if (!needsInsert && status === state.status && title === state.title && lastEvent === state.lastEvent) return
@@ -272,6 +280,10 @@ export class EventHub {
     state.lastEvent = lastEvent
     const now = Date.now()
     const current = store.activities().find((item) => item.id === state.activityId)
+    if (state.explicit && current?.status !== 'running' && current?.status !== 'waiting') {
+      this.derived.delete(sessionId)
+      return
+    }
     const row: ActivityRecord = current ?? {
       id: state.activityId,
       type: 'task',
