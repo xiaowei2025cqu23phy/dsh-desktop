@@ -68,7 +68,7 @@ async function until(label, test, timeout = 20000) {
 
 async function exercise(app, dir) {
   assert.ok(dir && process.env.DSH_HOME === join(dir, 'home') && !app.isPackaged)
-  const { dialog } = require('electron')
+  const { BrowserWindow, dialog } = require('electron')
   app.setPath('appData', dir)
   app.setPath('sessionData', join(dir, 'DeepSeek Harness Desktop-dev'))
   app.disableHardwareAcceleration()
@@ -78,8 +78,11 @@ async function exercise(app, dir) {
   let guest
   const failures = []
   app.on('browser-window-created', (_event, win) => {
+    // 通知和托盘共用的入口会在窗口创建后再次显示并聚焦。隔离演练期间保持后台。
     win.hide()
+    win.show = win.focus = () => {}
     host = win.webContents
+    host.setBackgroundThrottling(false)
     host.on('did-attach-webview', (_event, webview) => { guest = webview })
   })
   app.on('web-contents-created', (_event, contents) => {
@@ -143,6 +146,7 @@ async function exercise(app, dir) {
       if (status?.state === 'error') throw new Error(status.error)
       return guest && !guest.isLoading() && guest.getURL().startsWith('http://127.0.0.1:')
     }, 22 * 60_000)
+    assert.equal(BrowserWindow.fromWebContents(host)?.isVisible(), false, '隔离测试不应唤起系统前台窗口')
     assert.equal(await visible('harness-view'), true)
     const diag = await desktop('window.dshDesktop.diagnostics.collect()')
     assert.equal(diag.schemaVersion, 2)
@@ -161,8 +165,20 @@ async function exercise(app, dir) {
       await until('无补丁的官方设置入口', () => web('!!document.querySelector(\'[data-slot="sidebar.settings"]\')'), 90000)
       await click('btn-drawer')
       await until('无补丁本地抽屉', () => visible('drawer-nav'))
+      await escape()
+      assert.equal(await visible('drawer'), false)
+      // 丢弃这次导航应答，验证 guest 无回复时也能靠外壳的超时回退进入本地设置。
+      await desktop(`document.getElementById('harness-view').addEventListener('ipc-message', function drop(event) {
+        if (event.channel !== 'desktop-settings:navigated') return
+        event.stopImmediatePropagation()
+        this.removeEventListener('ipc-message', drop, true)
+        this.dataset.droppedNavigation = 'true'
+      }, true)`)
+      await click('btn-drawer')
+      await until('没有导航应答时回退到本地抽屉', () => visible('drawer-nav'))
+      assert.equal(await desktop("document.getElementById('harness-view').dataset.droppedNavigation"), 'true')
       assert.deepEqual(failures, [])
-      console.log('✓ 未注入设置补丁时仍可进入官方页面及本地抽屉')
+      console.log('✓ 未注入补丁的官方页面正常，明确拒绝导航或无应答时都能打开本地抽屉')
       writeFileSync(join(dir, 'passed'), 'ok')
       return
     }
@@ -345,6 +361,13 @@ async function exercise(app, dir) {
     writeFileSync(join(dir, 'passed'), 'ok')
   } catch (error) {
     console.error('运行时问题', failures)
+    if (host && !host.isDestroyed()) console.error('外壳状态', await desktop(`({
+      ready: document.readyState,
+      drawer: document.getElementById('drawer')?.className,
+      nav: document.getElementById('drawer-nav')?.className,
+      group: document.querySelector('.drawer-tab.active')?.dataset.drawerGroup,
+      viewError: document.getElementById('view-error')?.className
+    })`).catch(() => '(unavailable)'))
     if (guest && !guest.isDestroyed()) console.error('当前页面', await web('document.body.innerText.slice(0, 600)').catch(() => '(unavailable)'))
     throw error
   }
