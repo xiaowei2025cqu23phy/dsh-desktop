@@ -1,6 +1,8 @@
 # Windows x64 自用恢复卡
 
-本包固定 **DSH 0.3.0-rc.4** 和 **Node 26.13.1**。桌面端版本、提交号、构建时间、插件和已安装依赖版本见 `manifest.json`。三个 ZIP 只含程序。校验值用于发现传输损坏，请从可信来源取回整包，单独保存一份校验清单。
+桌面端 **0.7.4** 的本地恢复包位于 `release/recovery-kit-0.7.4-rc.4/`，不纳入 Git。包内固定 **DSH 0.3.0-rc.4** 和 **Node 26.13.1**。桌面端提交号、构建时间、插件和已安装依赖版本见 `manifest.json`。
+
+三个 ZIP 只含程序。校验值用于发现传输损坏，请从可信来源取回整包，单独保存一份校验清单。
 
 ## 1　先找齐数据，分开保管
 
@@ -64,9 +66,18 @@ $cfg = @{harness=@{command=$cmd;cwd="$base\workspace";dshHome=$env:DSH_HOME};upd
 
 ## 重新封存
 
-在仓库内运行 `npm run verify` 并为当前提交本地构建 ZIP。使用[官方 Windows x64 Node ZIP](https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip) 和独立空目录中安装的 rc.4。首次安装用 `npm install --save-exact --include=optional @deepseek-ai/dsh@0.3.0-rc.4`，保留根清单和锁文件。复建用该目录的两份清单运行 `npm ci --include=optional`。不要先用运行目录启动服务。用实际路径替换下例参数。
+在仓库内运行 `npm run verify`。桌面 ZIP 的版本和提交号必须分别与 `package.json` 和当前 Git HEAD 一致。
+
+- 首次封存时，准备[官方 Windows x64 Node ZIP](https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip)。在独立空目录运行 `npm install --save-exact --include=optional @deepseek-ai/dsh@0.3.0-rc.4`，保留根清单和锁文件。复建时用这两份清单运行 `npm ci --include=optional`。不要先用运行目录启动服务。
+- 如果只更新桌面端，先校验旧包，再复用其中的 Node ZIP，并把 `dsh-runtime.zip` 解压到独立空目录作为 `--runtime`。
+
+在仓库根目录按实际路径运行下例。`--out` 必须指向尚不存在的目录。校验已有恢复包只需执行最后一行。
 
 ```powershell
-node scripts/make-recovery-kit.mjs --desktop desktop.zip --node-zip node-v26.13.1-win-x64.zip --runtime runtime --out kit
-node scripts/make-recovery-kit.mjs --verify kit
+node scripts/make-recovery-kit.mjs `
+  --desktop release/DeepSeek.Harness.Desktop-0.7.4-win.zip `
+  --node-zip node-v26.13.1-win-x64.zip `
+  --runtime runtime `
+  --out release/recovery-kit-0.7.4-rc.4
+node scripts/make-recovery-kit.mjs --verify release/recovery-kit-0.7.4-rc.4
 ```
