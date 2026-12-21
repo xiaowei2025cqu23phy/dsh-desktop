@@ -249,7 +249,7 @@ if (!gotLock) {
     // 已建立的连接需要重新握手,所以重签后要重启监听。
     const certFollow = setInterval(() => {
       try {
-        if (gateway.revalidateHttpsCert()) gateway.restart()
+        if (gateway.revalidateBinding() && gateway.revalidateHttpsCert()) gateway.restart()
       } catch (error) {
         console.warn('[main] 证书跟随检查失败:', error instanceof Error ? error.message : String(error))
       }
@@ -319,9 +319,11 @@ if (!gotLock) {
       updater,
       // 托盘快捷开关:暂停/恢复远程访问(桌面端掌握连接控制权)。
       remoteControl: {
-        paused: () => gateway.paused(),
+        state: () => gateway.state(),
         toggle: () => {
-          gateway.togglePause()
+          try { gateway.togglePause() } catch (error) {
+            void dialog.showMessageBox({ type: 'warning', message: String(error) })
+          }
           tray?.refresh()
         },
       },
@@ -337,14 +339,19 @@ if (!gotLock) {
       },
       quit: () => app.quit(),
     })
+    gateway.onChange = () => { if (!quitting) tray?.refresh() }
     tray.create()
 
     // 锁屏/睡眠自动暂停远程访问(解锁后需桌面端手动恢复)——控制权始终在桌面端。
     const autoPauseRemote = (reason: string): void => {
       const remote = config.get().remote
       if (!remote.enabled || remote.paused === true || remote.pauseOnLock === false) return
-      gateway.setPaused(true)
-      console.warn(`[main] 远程访问已自动暂停(原因:${reason})`)
+      try {
+        gateway.setPaused(true)
+        console.warn(`[main] 远程访问已自动暂停(原因:${reason})`)
+      } catch (error) {
+        console.warn('[main] 自动暂停未能保存，重启后请复核', String(error))
+      }
       tray?.refresh()
     }
     powerMonitor.on('lock-screen', () => autoPauseRemote('屏幕锁定'))

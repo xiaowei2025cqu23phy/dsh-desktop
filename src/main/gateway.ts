@@ -67,7 +67,12 @@ export class RemoteGateway {
    * 用它判断会把"启动失败"显示成"已监听"。
    */
   private listeningHost: string | null = null
-  /** 最近一次监听失败/回退的原因,供设置面板如实展示。 */
+  /** 持久化失败时独立保留拒绝状态，不修改 ConfigStore 的已确认快照。 */
+  private runtimeBlock: 'disabled' | 'paused' | null = null
+  private temporaryDenied = new Map<string, 'pause' | 'blacklist'>()
+  private activeRequests = new Map<ServerResponse, string>()
+  onChange?: () => void
+  /** 最近一次监听失败的原因。 */
   private lastListenError: string | null = null
   private sseTickets = new Map<string, { deviceId: string; expiresAt: number }>()
   /**
@@ -98,20 +103,63 @@ export class RemoteGateway {
   }
 
   getConfig(): RemoteConfig {
-    let config = this.config.get().remote
-    if (config.expiresAt !== null && Date.now() >= config.expiresAt) {
-      this.stop()
-      config = this.config.update('remote', { enabled: false, expiresAt: null })
-    }
-    if (config.token === '' && config.enabled) {
-      config = this.config.update('remote', { token: randomBytes(16).toString('hex') })
-    }
-    return config
+    const config = this.config.get().remote
+    if (!this.runtimeBlock && config.expiresAt !== null && Date.now() >= config.expiresAt) this.expire()
+    return this.config.get().remote
   }
 
+  /** 只有监听参数变化才重建服务器。令牌轮换在原端口断流并清票。 */
   setConfig(patch: Partial<RemoteConfig>): RemoteConfig {
-    const next = this.config.update('remote', patch)
-    return next
+    const previous = this.getConfig()
+    const change = { ...patch }
+    if ((change.enabled ?? previous.enabled) && !(change.token ?? previous.token)) {
+      change.token = randomBytes(16).toString('hex')
+    }
+    let next: RemoteConfig
+    try {
+      next = this.config.update('remote', change)
+    } catch (error) {
+      // 收紧访问失败时仍在本进程立即生效；不要让一次无关保存悄悄恢复访问。
+      if (patch.enabled === false || patch.paused === true || patch.token !== undefined) {
+        this.runtimeBlock = patch.enabled === false ? 'disabled' : 'paused'
+        this.stop()
+        throw new Error('已临时断开，但设置未保存。重启后请复核远程访问。', { cause: error })
+      }
+      throw error
+    }
+    const blocked = this.runtimeBlock
+    if (patch.enabled !== undefined || patch.paused !== undefined) {
+      this.runtimeBlock = null
+    }
+    if (previous.bindHost !== next.bindHost || previous.port !== next.port || previous.https !== next.https ||
+        previous.enabled !== next.enabled || previous.paused !== next.paused || blocked !== this.runtimeBlock) {
+      this.restart()
+    } else {
+      if (previous.token !== next.token) this.disconnect()
+      if (previous.expiresAt !== next.expiresAt) this.scheduleExpiry()
+    }
+    this.onChange?.()
+    return this.config.get().remote
+  }
+
+  private expire(): void {
+    try {
+      this.config.update('remote', { enabled: false, expiresAt: null })
+    } catch (error) {
+      this.runtimeBlock = 'disabled'
+      console.error('[gateway] 到期状态未保存，重启后请复核远程访问', String(error))
+    }
+    this.stop()
+  }
+
+  private scheduleExpiry(): void {
+    if (this.expiryTimer !== null) clearTimeout(this.expiryTimer)
+    this.expiryTimer = null
+    const { enabled, expiresAt } = this.config.get().remote
+    if (!enabled || this.runtimeBlock || expiresAt === null) return
+    const delay = expiresAt - Date.now()
+    if (delay <= 0) this.expire()
+    else this.expiryTimer = setTimeout(() => this.scheduleExpiry(), Math.min(delay, 2_147_483_647))
   }
 
   /** 局域网可达地址列表(供设置面板显示与二维码)。 */
@@ -127,65 +175,57 @@ export class RemoteGateway {
     return result
   }
 
-  /**
-   * 监听状态(设置面板与托盘展示)。
-   *
-   * `listenHost` 只在**真的绑定成功**后才报告地址:此前用 `this.server !== null` 判断,
-   * 而 listen 失败时 server 对象照样被赋了值,于是界面上显示"已监听 X"但其实根本没监听
-   * —— 用户会以为手机连不上是别的原因。
-   */
-  state(): { enabled: boolean; paused: boolean; bindHost: string; listenHost: string; lastError: string | null } {
-    const config = this.config.get().remote
+  /** 抽屉、托盘、Webhook 和二维码共用实际监听状态。listen 回调之前不发布地址。 */
+  state() {
+    const config = this.getConfig()
+    const enabled = config.enabled && this.runtimeBlock !== 'disabled'
+    const paused = config.paused || this.runtimeBlock === 'paused'
+    const listenHost = enabled && !paused ? this.listeningHost : null
+    const unavailable = enabled && !this.canBind(config.bindHost)
+    const error = unavailable ? `原地址 ${config.bindHost} 已不属于本机，请重新选择局域网 IP 后恢复。` : this.lastListenError
+    const label = !enabled ? '未启用' : paused ? '已暂停' : error ? '监听失败'
+      : listenHost ? '已监听' : this.server ? '正在启动' : '未监听'
+    const warning = this.runtimeBlock || this.temporaryDenied.size
+      ? '访问限制仅在本次运行生效，未保存到磁盘。重启后请复核。' : null
+    const bound = this.server?.address()
+    const port = bound && typeof bound === 'object' ? bound.port : config.port
+    const addresses = !listenHost || unavailable ? [] :
+      listenHost === '0.0.0.0' || listenHost === '::' ? this.lanAddresses() :
+        ['127.0.0.1', '::1', 'localhost'].includes(listenHost) ? [] : [listenHost]
     return {
-      enabled: config.enabled,
-      paused: config.paused === true,
-      bindHost: config.bindHost ?? '0.0.0.0',
-      listenHost: this.listeningHost ?? '(未监听)',
-      lastError: this.lastListenError,
+      enabled, paused, label, listenHost, port, addresses, bindHost: config.bindHost,
+      https: config.https === true, expiresAt: config.expiresAt,
+      lastError: [warning, enabled ? error : null].filter(Boolean).join(' ') || null,
     }
   }
 
-  /**
-   * 校验配置里的绑定地址当前是否真的可用。
-   *
-   * 写死某个局域网 IP(设置里的「仅当前局域网 IP」)在**换网络后必然失效**:
-   * 旧地址不再属于本机,listen 会以 EADDRNOTAVAIL 失败,而失败后网关既不监听、
-   * 也因 `this.server !== null` 而无法重新启用 —— 用户只能重启应用。
-   *
-   * @returns 可用的绑定地址;配置地址已不存在时回退 0.0.0.0 并报出原因。
-   */
-  private resolveBindHost(configured: string): { host: string; fallbackFrom: string | null } {
-    if (configured === '0.0.0.0' || configured === '127.0.0.1' || configured === '::' || configured === 'localhost') {
-      return { host: configured, fallbackFrom: null }
-    }
-    const available = new Set<string>()
-    for (const entries of Object.values(networkInterfaces())) {
-      for (const entry of entries ?? []) {
-        if (entry.address === configured) available.add(entry.address)
-      }
-    }
-    if (available.has(configured)) return { host: configured, fallbackFrom: null }
-    return { host: '0.0.0.0', fallbackFrom: configured }
+  /** 换网后仅允许原接口，禁止把用户指定的地址自动扩大到所有网卡。 */
+  private canBind(host: string): boolean {
+    if (['0.0.0.0', '::', 'localhost', '127.0.0.1', '::1'].includes(host)) return true
+    return Object.values(networkInterfaces()).some(entries => entries?.some(entry => entry.address === host))
   }
 
-  /** 桌面端一键暂停/恢复(暂停 = 立即断开所有连接;令牌与设备保留)。 */
+  revalidateBinding(): boolean {
+    const { enabled, bindHost } = this.getConfig()
+    if (!enabled || this.paused() || this.runtimeBlock) return false
+    if (this.canBind(bindHost)) return true
+    try {
+      this.setPaused(true)
+    } catch (error) {
+      console.warn('[gateway] 监听地址失效，已临时暂停', String(error))
+    }
+    return false
+  }
+
   setPaused(paused: boolean): void {
-    const config = this.config.get().remote
-    if (config.paused === paused) return
-    this.config.update('remote', { paused })
-    if (paused) {
-      this.stop()
-      console.warn('[gateway] 远程访问已由桌面端暂停(所有连接已断开)')
-    } else {
-      this.start()
-      console.log('[gateway] 远程访问已恢复')
-    }
+    if (!this.runtimeBlock && this.config.get().remote.paused === paused) return
+    if (!paused && !this.canBind(this.config.get().remote.bindHost)) throw new Error('原监听地址已失效，请重新选择局域网 IP 后恢复。')
+    this.setConfig({ paused })
     this.config.appendAudit({ time: Date.now(), type: 'remote.paused', detail: paused ? '桌面端暂停远程访问' : '桌面端恢复远程访问' })
   }
 
-  /** 是否处于桌面端暂停状态。 */
   paused(): boolean {
-    return this.config.get().remote.paused === true
+    return this.config.get().remote.paused === true || this.runtimeBlock === 'paused'
   }
 
   /** 暂停 ↔ 恢复(托盘快捷开关)。 */
@@ -193,45 +233,58 @@ export class RemoteGateway {
     this.setPaused(!this.paused())
   }
 
-  /** 暂停/恢复单个已知设备(桌面端控制权:令牌正确也拒绝,直到恢复)。 */
+  /** 先截断连接并作废签发的票。若写盘失败，用独立的临时拒绝表保护本次运行。 */
+  private restrictDevice(id: string, action: 'pause' | 'blacklist', patch: Partial<RemoteConfig>): void {
+    this.disconnect(id)
+    try {
+      this.config.update('remote', patch)
+      this.temporaryDenied.delete(id)
+    } catch (error) {
+      this.temporaryDenied.set(id, action)
+      throw new Error('已临时阻止该设备，设置未保存。重启后请复核。', { cause: error })
+    } finally {
+      this.onChange?.()
+    }
+  }
+
   pauseDevice(id: string): void {
     const remote = this.config.get().remote
-    this.config.update('remote', { approvedDevices: remote.approvedDevices.map((device) => device.id === id ? { ...device, paused: true } : device) })
+    this.restrictDevice(id, 'pause', {
+      approvedDevices: remote.approvedDevices.map(device => device.id === id ? { ...device, paused: true } : device),
+    })
     this.config.appendAudit({ time: Date.now(), type: 'remote.device.paused', detail: `暂停设备:${id}` })
   }
 
   resumeDevice(id: string): void {
     const remote = this.config.get().remote
-    this.config.update('remote', { approvedDevices: remote.approvedDevices.map((device) => device.id === id ? { ...device, paused: false } : device) })
+    this.config.update('remote', { approvedDevices: remote.approvedDevices.map(device => device.id === id ? { ...device, paused: false } : device) })
+    if (this.temporaryDenied.get(id) === 'pause') this.temporaryDenied.delete(id)
     this.config.appendAudit({ time: Date.now(), type: 'remote.device.resumed', detail: `恢复设备:${id}` })
   }
 
-  /**
-   * 拉黑设备:加入黑名单(令牌正确也拒绝),并断开它已建立的连接。
-   *
-   * 这是「按设备 id 永久拒绝」的唯一手段:暂停是可恢复的临时动作,拉黑是持久拒绝。
-   */
   blacklistDevice(id: string): void {
     const remote = this.config.get().remote
     const known = remote.approvedDevices.find((device) => device.id === id)
     const entry = { id, label: known?.label ?? '未知设备', address: known?.address ?? '', blockedAt: Date.now() }
-    this.config.update('remote', {
+    this.restrictDevice(id, 'blacklist', {
       approvedDevices: remote.approvedDevices.filter((device) => device.id !== id),
       blacklistedDevices: [...remote.blacklistedDevices.filter((device) => device.id !== id), entry],
     })
     this.config.appendAudit({ time: Date.now(), type: 'remote.device.blacklisted', detail: `拉黑设备:${entry.label} ${entry.address}` })
-    // 立即断开该设备已建立的连接(否则它仍会继续收到 agent 输出与审批请求)。
-    this.disconnectDeviceSse(id)
   }
 
   unblacklistDevice(id: string): void {
     const remote = this.config.get().remote
     this.config.update('remote', { blacklistedDevices: remote.blacklistedDevices.filter((device) => device.id !== id) })
+    if (this.temporaryDenied.get(id) === 'blacklist') this.temporaryDenied.delete(id)
     this.config.appendAudit({ time: Date.now(), type: 'remote.device.unblacklisted', detail: `解除拉黑设备:${id}` })
   }
 
   blacklistedDevices(): RemoteConfig['blacklistedDevices'] {
-    return this.config.get().remote.blacklistedDevices
+    const remote = this.config.get().remote
+    const extra = remote.approvedDevices.filter(d => this.temporaryDenied.get(d.id) === 'blacklist')
+      .map(d => ({ id: d.id, address: d.address, label: d.label, blockedAt: Date.now() }))
+    return [...remote.blacklistedDevices, ...extra]
   }
 
   /** 认证失败计数(防暴力尝试):同一来源短时间内多次令牌错误 → 拉黑 15 分钟。 */
@@ -263,41 +316,35 @@ export class RemoteGateway {
     }
   }
 
-  /** 二维码内容:手机扫码后打开 PWA 并自动填入地址与 token。 */
-  pairUrl(): string {
-    const addresses = this.lanAddresses()
-    const host = addresses[0] ?? '127.0.0.1'
-    const config = this.getConfig()
-    // 用查询参数传递:部分扫码应用(如微信)会丢弃 URL fragment,导致参数丢失。
-    // 这是含访问令牌的配对链接。PWA 读取后清除地址栏，API 请求改用 Authorization。
-    const scheme = config.https === true ? 'https' : 'http'
-    const server = `${scheme}://${host}:${config.port}`
-    return `${server}/?server=${encodeURIComponent(server)}&token=${encodeURIComponent(config.token)}`
+  private pairLinks(): Array<{ address: string; url: string }> {
+    const { addresses, port } = this.state()
+    const { token, https } = this.config.get().remote
+    if (!token) return []
+    return addresses.map(address => {
+      const host = address.includes(':') ? '[' + address + ']' : address
+      const server = `${https ? 'https' : 'http'}://${host}:${port}`
+      return { address, url: `${server}/?server=${encodeURIComponent(server)}&token=${encodeURIComponent(token)}` }
+    })
   }
 
-  /** 为每个局域网地址生成配对二维码(手机连哪个网络就扫哪个)。 */
+  pairUrl(): string {
+    return this.pairLinks()[0]?.url ?? ''
+  }
+
   async qrDataUrls(): Promise<Array<{ address: string; url: string; dataUrl: string | null }>> {
-    const config = this.getConfig()
-    if (!config.enabled || config.token === '') return []
-    try {
-      const QRCode = require('qrcode') as { toDataURL: (text: string, opts?: object) => Promise<string> }
-      const addresses = this.lanAddresses()
-      const scheme = config.https === true ? 'https' : 'http'
-      const results: Array<{ address: string; url: string; dataUrl: string | null }> = []
-      for (const address of addresses.slice(0, 3)) {
-        const server = `${scheme}://${address}:${config.port}`
-        const url = `${server}/?server=${encodeURIComponent(server)}&token=${encodeURIComponent(config.token)}`
-        try {
-          results.push({ address, url, dataUrl: await QRCode.toDataURL(url, { width: 180, margin: 1 }) })
-        } catch {
-          results.push({ address, url, dataUrl: null })
-        }
+    const links = this.pairLinks()
+    if (!links.length) return []
+    const QRCode = require('qrcode') as { toDataURL: (text: string, opts?: object) => Promise<string> }
+    const results = await Promise.all(links.map(async link => {
+      try {
+        return { ...link, dataUrl: await QRCode.toDataURL(link.url, { width: 180, margin: 1 }) }
+      } catch {
+        return { ...link, dataUrl: null }
       }
-      return results
-    } catch (error) {
-      console.error('[gateway] 二维码生成失败:', error)
-      return []
-    }
+    }))
+    // 编码期间可能暂停或换令牌。
+    const current = new Set(this.pairLinks().map(item => item.url))
+    return results.filter(item => current.has(item.url))
   }
 
   /**
@@ -415,96 +462,75 @@ export class RemoteGateway {
 
   start(): void {
     if (this.server !== null) return
-    const config = this.getConfig()
-    if (!config.enabled) return
-    // 桌面端暂停中:不监听任何端口(控制权在桌面端)。
-    if (config.paused === true) {
-      console.log('[gateway] 远程访问已暂停(桌面端掌控中),不监听端口')
-      return
+    let config = this.getConfig()
+    if (!config.enabled || config.paused || this.runtimeBlock || !this.revalidateBinding()) return
+    const bindHost = config.bindHost
+    this.lastListenError = null
+    try {
+      if (!config.token) config = this.config.update('remote', { token: randomBytes(16).toString('hex') })
+      const tls = config.https === true ? this.httpsCert() : null
+      const server = tls !== null
+        ? createHttpsServer({ key: tls.key, cert: tls.cert }, (req, res) => void this.handle(req, res))
+        : createServer((req, res) => void this.handle(req, res))
+      this.server = server
+      server.on('error', (error) => {
+        if (this.server === server) this.listenFailed(bindHost, config.port, error)
+      })
+      server.listen(config.port, bindHost, () => {
+        // stop / restart 可以先于异步 listen 回调发生。
+        if (this.server !== server) { server.close(); return }
+        const address = server.address()
+        this.listeningHost = address && typeof address !== 'string' ? address.address : bindHost
+        this.onChange?.()
+      })
+      this.scheduleExpiry()
+    } catch (error) {
+      this.listenFailed(bindHost, config.port, error)
     }
-    const configured = typeof config.bindHost === 'string' && config.bindHost.trim() !== '' ? config.bindHost.trim() : '0.0.0.0'
-    // 换网络后写死的局域网 IP 会失效:回退到 0.0.0.0 而不是让整个远程访问哑掉。
-    const resolved = this.resolveBindHost(configured)
-    const bindHost = resolved.host
-    if (resolved.fallbackFrom !== null) {
-      const reason = `配置的监听地址 ${resolved.fallbackFrom} 已不属于本机(可能更换了网络),已临时回退到 0.0.0.0`
-      console.warn(`[gateway] ${reason}`)
-      this.lastListenError = reason
-      this.config.appendAudit({ time: Date.now(), type: 'remote.bind-fallback', detail: reason })
-    } else {
-      this.lastListenError = null
-    }
-    // HTTPS 自签证书:开启后手机信任该证书,Service Worker(离线外壳)才能注册。
-    const tls = config.https === true ? this.httpsCert() : null
-    const server = tls !== null
-      ? createHttpsServer({ key: tls.key, cert: tls.cert }, (req, res) => void this.handle(req, res))
-      : createServer((req, res) => void this.handle(req, res))
-    server.on('error', (error) => {
-      console.error('[gateway] 监听失败:', error.message)
-      // 关键:把引用清掉并记录原因。否则 `this.server !== null` 会让后来的
-      // start() 直接 return,用户点「重新启用」毫无反应,只能重启应用。
-      this.listeningHost = null
-      this.lastListenError = `监听 ${bindHost}:${config.port} 失败:${error.message}`
-      if (this.server === server) {
-        try { server.close() } catch { /* 未成功监听时 close 可能抛,忽略 */ }
-        this.server = null
-      }
-      if (this.expiryTimer !== null) { clearTimeout(this.expiryTimer); this.expiryTimer = null }
-      this.config.appendAudit({ time: Date.now(), type: 'remote.listen-error', detail: this.lastListenError })
-    })
-    server.listen(config.port, bindHost, () => {
-      this.listeningHost = bindHost
-      // 只清「监听失败」;地址回退的告警要留着,否则界面永远不会告诉用户
-      // 「你配的 10.x 已失效,现在监听的是 0.0.0.0」——而这恰恰是换网络后最该知道的事。
-      if (resolved.fallbackFrom === null) this.lastListenError = null
-      console.log(`[gateway] 远程网关已启动,监听 ${tls !== null ? 'https' : 'http'}://${bindHost}:${config.port} (仅可信局域网客户端)`)
-    })
-    if (config.expiresAt !== null) {
-      const delay = Math.max(0, config.expiresAt - Date.now())
-      this.expiryTimer = setTimeout(() => {
-        this.config.update('remote', { enabled: false, expiresAt: null })
-        this.stop()
-        console.warn('[gateway] 远程访问已自动过期并关闭')
-      }, delay)
-    }
-    this.server = server
+  }
+
+  private listenFailed(host: string, port: number, error: unknown): void {
+    this.lastListenError = `监听 ${host}:${port} 失败，${error instanceof Error ? error.message : String(error)}`
+    this.stop()
+    console.error('[gateway]', this.lastListenError)
+    this.config.appendAudit({ time: Date.now(), type: 'remote.listen-error', detail: this.lastListenError })
   }
 
   stop(): void {
-    // 真正断开:先结束所有已建立的 SSE 长连接(它们不受 server.close() 影响,会继续收到 agent 输出),
-    // 再关闭底层 TCP 连接并停止接受新连接。
-    this.disconnectAllSse()
-    // Node 18.2+ 提供 closeAllConnections:一并断开仍在存活的 HTTP 连接(如进行中的 RPC 请求)。
-    this.server?.closeAllConnections?.()
-    this.server?.close()
+    const server = this.server
     this.server = null
     this.listeningHost = null
-    if (this.expiryTimer !== null) {
-      clearTimeout(this.expiryTimer)
-      this.expiryTimer = null
-    }
+    if (this.expiryTimer !== null) clearTimeout(this.expiryTimer)
+    this.expiryTimer = null
+    this.disconnect()
+    server?.close()
+    server?.closeAllConnections()
+    this.onChange?.()
   }
 
-  /** 结束所有活跃 SSE 连接并退订 EventHub(防订阅泄漏)。 */
-  private disconnectAllSse(): void {
+  /** 退订与清票共用设备范围；全局暂停、停止及令牌轮换不保留任何旧票。 */
+  private disconnect(deviceId?: string): void {
+    for (const tickets of [this.sseTickets, this.mediaTickets]) {
+      for (const [key, value] of tickets) {
+        if (deviceId === undefined || value.deviceId === deviceId) tickets.delete(key)
+      }
+    }
+    for (const [res, id] of this.activeRequests) {
+      if (deviceId === undefined || id === deviceId) {
+        this.activeRequests.delete(res)
+        res.destroy()
+      }
+    }
     for (const entry of this.activeSse) {
-      try { entry.unsubscribe() } catch { /* 退订失败忽略 */ }
-      try { if (!entry.res.destroyed) entry.res.end() } catch { /* 已关闭忽略 */ }
-    }
-    this.activeSse.clear()
-  }
-
-  /** 断开指定设备的活跃 SSE 连接(拉黑/撤销设备时立即生效)。 */
-  private disconnectDeviceSse(deviceId: string): void {
-    for (const entry of [...this.activeSse]) {
-      if (entry.deviceId !== deviceId) continue
-      try { entry.unsubscribe() } catch { /* 退订失败忽略 */ }
-      try { if (!entry.res.destroyed) entry.res.end() } catch { /* 已关闭忽略 */ }
+      if (deviceId !== undefined && entry.deviceId !== deviceId) continue
+      try { entry.unsubscribe() } catch { /* 退订失败仍需关闭响应 */ }
+      try { if (!entry.res.destroyed) entry.res.end() } catch { /* 已关闭 */ }
       this.activeSse.delete(entry)
     }
   }
 
   restart(): void {
+    this.lastListenError = null
     this.stop()
     this.start()
   }
@@ -518,7 +544,8 @@ export class RemoteGateway {
       res.setHeader('Access-Control-Allow-Origin', '*')
       res.setHeader('Access-Control-Allow-Headers', 'content-type, authorization, x-dsh-device, x-dsh-device-label')
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-      if (this.config.get().remote.paused === true) {
+      const remote = this.getConfig()
+      if (!remote.enabled || remote.paused || this.runtimeBlock) {
         // 桌面端暂停期间一律拒绝(通常服务器已停止,这里是竞态窗口内的兜底)。
         this.json(res, 503, { error: 'remote access paused by desktop' })
         return
@@ -535,6 +562,17 @@ export class RemoteGateway {
           path === '/icon-192.png' || path === '/icon-512.png' || path === '/icon-maskable.png' ||
           path === '/sw.js')) {
         this.serveStatic(path, res)
+        return
+      }
+      res.setHeader('Cache-Control', 'no-store')
+      if (path !== '/api/events') {
+        this.activeRequests.set(res, this.deviceId(url, req))
+        const forget = (): void => { this.activeRequests.delete(res) }
+        res.once('finish', forget)
+        res.once('close', forget)
+      }
+      if (req.method === 'GET' && (path === '/wallpaper' || path === '/api/info') && !this.authorized(url, req)) {
+        this.json(res, 401, { error: 'unauthorized' })
         return
       }
       if (req.method === 'GET' && path === '/wallpaper') {
@@ -583,8 +621,7 @@ export class RemoteGateway {
         return
       }
       if (req.method === 'GET' && path === '/api/info') {
-        const appearance = this.config.get().appearance
-        const spec = appearance.phone.path !== null ? appearance.phone : appearance.window
+        const spec = this.config.get().appearance.phone
         // 机器人通道的固定对话会话(手机端置顶展示):只认"纯对话"条目,
         // 过滤历史版本误写入的工作区会话(标签不是 (纯对话… 前缀)。
         const chatSessions = this.config.get().chatSessions ?? {}
@@ -651,7 +688,7 @@ export class RemoteGateway {
     const token = this.authToken(url, req)
     if (token === null) return 'denied'
     const config = this.getConfig()
-    if (config.expiresAt !== null && Date.now() >= config.expiresAt) return 'denied'
+    if (!config.enabled || config.paused || this.runtimeBlock) return 'denied'
     if (this.authFailBlocked(remote)) return 'denied'
     if (config.token === '' || token !== config.token) {
       // 令牌错误:计数,短时间多次 → 临时封锁该来源(防暴力尝试)。
@@ -659,8 +696,8 @@ export class RemoteGateway {
       return 'denied'
     }
     this.authFails.delete(remote)
-    const id = req.headers['x-dsh-device'] ?? url.searchParams.get('device') ?? ''
-    const deviceId = typeof id === 'string' && id.trim() !== '' ? id.trim().slice(0, 120) : ''
+    const deviceId = this.deviceId(url, req)
+    if (this.temporaryDenied.has(deviceId)) return 'denied'
     // 黑名单优先于一切(本机回环也不例外):令牌正确也拒绝。
     if (deviceId !== '' && config.blacklistedDevices.some((device) => device.id === deviceId)) {
       this.config.appendAudit({ time: Date.now(), type: 'remote.request', detail: `已拉黑设备尝试连接:${deviceId}` })
@@ -698,11 +735,24 @@ export class RemoteGateway {
       return
     }
     // approvedAt 是配置里的历史字段名,含义为设备首次登记时间。
-    const entry = { id: deviceId, label, address, approvedAt: Date.now(), lastSeenAt: Date.now() }
+    const entry: RemoteConfig['approvedDevices'][number] = { id: deviceId, label, address, approvedAt: Date.now(), lastSeenAt: Date.now() }
     const next = [...remote.approvedDevices, entry]
-      .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
+      // 暂停是访问限制，不能因为有新设备到访就被自动淘汰。
+      .sort((a, b) => Number(b.paused === true) - Number(a.paused === true) || b.lastSeenAt - a.lastSeenAt)
       .slice(0, RemoteGateway.MAX_KNOWN_DEVICES)
     this.config.update('remote', { approvedDevices: next })
+  }
+
+  private deviceId(url: URL, req: IncomingMessage): string {
+    const id = req.headers['x-dsh-device'] ?? url.searchParams.get('device')
+    return typeof id === 'string' ? id.trim().slice(0, 120) : ''
+  }
+
+  private ticketAllowed(req: IncomingMessage, id: string): boolean {
+    const config = this.getConfig()
+    return trustedLanClient(req.socket.remoteAddress ?? '') && config.enabled && !config.paused &&
+      !this.runtimeBlock && !this.temporaryDenied.has(id) && !config.blacklistedDevices.some(d => d.id === id) &&
+      !config.approvedDevices.some(d => d.id === id && d.paused)
   }
 
   private authorized(url: URL, req: IncomingMessage): boolean {
@@ -710,7 +760,10 @@ export class RemoteGateway {
   }
 
   /** 已连接(已知)设备列表:桌面端据此暂停/拉黑(授权只由令牌决定)。 */
-  approvedDevices(): RemoteConfig['approvedDevices'] { return this.config.get().remote.approvedDevices }
+  approvedDevices(): RemoteConfig['approvedDevices'] {
+    return this.config.get().remote.approvedDevices.filter(d => this.temporaryDenied.get(d.id) !== 'blacklist')
+      .map(d => this.temporaryDenied.get(d.id) === 'pause' ? { ...d, paused: true } : d)
+  }
 
   /**
    * 断开并移除一个设备的记录(桌面端「断开」按钮)。
@@ -719,11 +772,11 @@ export class RemoteGateway {
    */
   revokeDevice(id: string): void {
     const remote = this.config.get().remote
+    this.disconnect(id)
     const device = remote.approvedDevices.find((item) => item.id === id)
     this.config.update('remote', { approvedDevices: remote.approvedDevices.filter((item) => item.id !== id) })
     if (device !== undefined) this.config.appendAudit({ time: Date.now(), type: 'remote.device.revoked', detail: `断开并移除设备记录:${device.label} ${device.address}` })
-    // 立即断开该设备已建立的连接。
-    this.disconnectDeviceSse(id)
+    if (this.temporaryDenied.get(id) === 'pause') this.temporaryDenied.delete(id)
   }
 
   private serveStatic(path: string, res: ServerResponse): void {
@@ -752,14 +805,14 @@ export class RemoteGateway {
       this.json(res, 401, { error: 'unauthorized' })
       return
     }
-    const device = req.headers['x-dsh-device']
-    if (typeof device !== 'string' || device === '') {
+    const deviceId = this.deviceId(url, req)
+    if (!deviceId) {
       this.json(res, 400, { error: 'device id required' })
       return
     }
     const ticket = randomBytes(24).toString('hex')
     this.pruneExpiredTickets()
-    this.sseTickets.set(ticket, { deviceId: device.slice(0, 120), expiresAt: Date.now() + 60_000 })
+    this.sseTickets.set(ticket, { deviceId, expiresAt: Date.now() + 60_000 })
     this.json(res, 200, { ok: true, ticket })
   }
 
@@ -1034,7 +1087,12 @@ export class RemoteGateway {
     }
     if (body.action === 'interactions.respondApproval') {
       const b = body as { sessionId?: unknown; approvalId?: unknown; outcome?: unknown }
-      const result = await this.commands?.respondApprovalDesktop(String(b.sessionId ?? ''), String(b.approvalId ?? ''), b.outcome === 'rejected' ? 'rejected' : 'allowed-once')
+      if ((b.outcome !== 'allowed-once' && b.outcome !== 'rejected') ||
+          typeof b.sessionId !== 'string' || !b.sessionId || typeof b.approvalId !== 'string' || !b.approvalId) {
+        this.json(res, 400, { error: 'invalid approval response' })
+        return
+      }
+      const result = await this.commands?.respondApprovalDesktop(b.sessionId, b.approvalId, b.outcome)
       this.json(res, 200, { ok: true, result })
       return
     }
@@ -1340,8 +1398,12 @@ export class RemoteGateway {
       this.json(res, 403, { error: 'path not allowed' })
       return
     }
-    const device = req.headers['x-dsh-device']
-    const deviceId = typeof device === 'string' && device !== '' ? device.slice(0, 120) : ''
+    const deviceId = this.deviceId(url, req)
+    // 目录校验期间可能撤销访问或轮换令牌。
+    if (res.destroyed || !this.ticketAllowed(req, deviceId) || this.authToken(url, req) !== this.getConfig().token) {
+      this.json(res, 401, { error: 'unauthorized' })
+      return
+    }
     const ticket = randomBytes(24).toString('hex')
     this.pruneExpiredTickets()
     this.mediaTickets.set(ticket, { deviceId, path, expiresAt: Date.now() + RemoteGateway.MEDIA_TICKET_TTL_MS })
@@ -1356,7 +1418,7 @@ export class RemoteGateway {
       return
     }
     const media = this.mediaTickets.get(ticket)
-    if (media === undefined || Date.now() >= media.expiresAt) {
+    if (!media || Date.now() >= media.expiresAt || !this.ticketAllowed(req, media.deviceId)) {
       this.json(res, 401, { error: 'invalid or expired media ticket' })
       return
     }
@@ -1421,7 +1483,10 @@ export class RemoteGateway {
       res.end()
       return
     }
-    createReadStream(path, { start, end }).on('error', () => {
+    this.activeRequests.set(res, media.deviceId)
+    const stream = createReadStream(path, { start, end })
+    res.once('close', () => stream.destroy())
+    stream.on('error', () => {
       if (!res.headersSent) res.writeHead(500)
       res.destroy()
     }).pipe(res)
@@ -1622,10 +1687,10 @@ export class RemoteGateway {
     this.json(res, 200, { ok: true, path: file })
   }
 
-  /** 优先提供手机壁纸，未设置时沿用主窗口图片。 */
+  /** 只向授权客户端提供独立设置的手机壁纸。 */
   private serveWallpaper(res: ServerResponse): void {
     const appearance = this.config.get().appearance
-    const file = appearance.phone.path ?? appearance.window.path
+    const file = appearance.phone.path
     if (file === null || !existsSync(file)) {
       this.json(res, 404, { error: 'no wallpaper' })
       return
@@ -1641,7 +1706,7 @@ export class RemoteGateway {
     const ext = extname(file).toLowerCase()
     res.writeHead(200, {
       'content-type': types[ext] ?? 'application/octet-stream',
-      'cache-control': 'no-cache',
+      'cache-control': 'no-store',
     })
     res.end(readFileSync(file))
   }
@@ -1649,7 +1714,7 @@ export class RemoteGateway {
   private serveEvents(url: URL, req: IncomingMessage, res: ServerResponse): void {
     const ticket = url.searchParams.get('ticket')
     const session = ticket === null ? undefined : this.sseTickets.get(ticket)
-    if (session === undefined || Date.now() >= session.expiresAt) {
+    if (!session || Date.now() >= session.expiresAt || !this.ticketAllowed(req, session.deviceId)) {
       this.json(res, 401, { error: 'invalid or expired event ticket' })
       return
     }
@@ -1670,12 +1735,17 @@ export class RemoteGateway {
     const unsubscribe = this.events.subscribe((frame) => {
       if (res.destroyed) return
       res.write(`data: ${JSON.stringify(frame)}\n\n`)
-    }, { replayPending: true })
+    }, {
+      replayPending: true,
+      onConnection: connected => {
+        if (!res.destroyed) res.write(`event: upstream\ndata: ${connected}\n\n`)
+      },
+    })
     // SSE 心跳:每 15s 发一行注释 ping,防止中间代理/手机休眠静默关闭半开连接(客户端据此判断连接存活)。
     const heartbeat = setInterval(() => {
       if (!res.destroyed) res.write(': ping\n\n')
     }, 15_000)
-    // entry.unsubscribe 是幂等的收尾函数:连接自然关闭(req close/error)与主动断开(disconnectAllSse)
+    // entry.unsubscribe 是幂等的收尾函数:连接自然关闭(req close/error)与主动断开(disconnect)
     // 都会调用它,保证 EventHub 订阅只退订一次、activeSse 不残留、心跳定时器被清除。
     const entry: { res: ServerResponse; unsubscribe: () => void; deviceId: string } = {
       res,

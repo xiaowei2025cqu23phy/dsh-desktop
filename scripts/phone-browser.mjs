@@ -72,7 +72,7 @@ export function openPhone(BrowserWindow, timeout = 10000) {
 }
 
 /** 使用真实 Harness、真实网关和本机模拟模型验证从页面到回合结束的完整链路。 */
-export async function exerciseLivePhone(BrowserWindow, { origin, token, title, gateway, reply }) {
+export async function exerciseLivePhone(BrowserWindow, { origin, token, title, gateway, reply, restart }) {
   const { win, wc, wait, js, click, fill, failures } = openPhone(BrowserWindow, 120000)
   const ready = "q('#view-main').classList.contains('in-chat') && !q('#btn-chat-model').disabled && !q('#sheet').open"
   const send = async text => {
@@ -83,7 +83,10 @@ export async function exerciseLivePhone(BrowserWindow, { origin, token, title, g
   }
   try {
     await win.loadURL(origin + '/?server=' + encodeURIComponent(origin) + '&token=' + encodeURIComponent(token))
+    await wait("!q('#view-connect').hidden && !q('#remember').checked && !!q('#conn-token').value")
+    await click('#btn-connect')
     await wait("q('#view-main').dataset.link === 'online' && !!q('.session-row')")
+    assert.equal(await js("localStorage.getItem('dsh-token')"), null)
     assert.equal(wc.getURL(), origin + '/')
     await fill('#session-search', title)
     await wait("!!q('.session-row')")
@@ -103,7 +106,7 @@ export async function exerciseLivePhone(BrowserWindow, { origin, token, title, g
     await send('手机提问')
     await wait("!!q('.question')")
     assert.ok(await js("q('.question').innerText.includes('Test?')"))
-    gateway.disconnectAllSse()
+    gateway.disconnect()
     await wait("q('#view-main').dataset.link === 'retrying'")
     await wait(ready + " && q('#view-main').dataset.link === 'online' && !!q('.question')")
     assert.equal(await js("document.querySelectorAll('.question').length"), 1)
@@ -127,6 +130,18 @@ export async function exerciseLivePhone(BrowserWindow, { origin, token, title, g
     await wait("q('#messages').innerText.includes('已停止生成') && q('#btn-chat-stop').hidden")
     assert.deepEqual(failures, [])
     console.log('✓ 真实 rc.4 手机新建工作区对话、显示流式增量与停止')
+    await fill('#chat-input', '重启时保留输入')
+    const stream = [...gateway.activeSse][0]
+    await restart(async () => {
+      await wait("q('#view-main').dataset.link === 'upstream' && q('#btn-chat-send').disabled")
+      assert.ok(gateway.activeSse.has(stream))
+    })
+    await wait(ready + " && q('#view-main').dataset.link === 'online' && !q('#btn-chat-send').disabled")
+    assert.equal(await js("q('#chat-input').value"), '重启时保留输入')
+    assert.equal(await js("document.querySelectorAll('.question, .approval').length"), 0)
+    assert.ok(gateway.activeSse.has(stream))
+    assert.deepEqual(failures, [])
+    console.log('✓ 真实 rc.4 独立重启时手机保持网关连接、暂停发送并恢复草稿')
   } catch (error) {
     console.error(await js("document.body.innerText.slice(-650)").catch(() => '无可用页面'))
     throw error

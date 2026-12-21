@@ -6,9 +6,16 @@
  * 用法:node scripts/gateway-stop-test.mjs
  */
 
+import assert from 'node:assert/strict'
+import { EventEmitter, once } from 'node:events'
 import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
 
 const require = createRequire(import.meta.url)
+require('electron')
+const cached = require.cache[require.resolve('electron')]
+assert.ok(cached)
+cached.exports = { app: { getVersion: () => 'test' } }
 const { RemoteGateway } = require('../dist/main/gateway.js')
 
 let failures = 0
@@ -90,6 +97,160 @@ const harness = { client: () => ({}), status: () => ({ state: 'stopped' }), base
   gateway.stop()
 }
 
+// 保持两个真实的 SSE 连接，分别验证已有连接、未用票和恢复后的行为。
+{
+  const config = makeConfig()
+  const listeners = new Set()
+  const outcomes = []
+  const gateway = new RemoteGateway(config, harness, {
+    subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+    isConnected: () => true,
+  }, { respondApprovalDesktop: (_sid, _id, outcome) => { outcomes.push(outcome); return 'ok' } })
+  gateway.start()
+  try {
+    await once(gateway.server, 'listening')
+    const origin = 'http://127.0.0.1:' + gateway.server.address().port
+    const headers = id => ({ authorization: 'Bearer ' + config.get().remote.token, 'x-dsh-device': id })
+    const request = (route, init = {}) => fetch(origin + route, { ...init, signal: AbortSignal.timeout(8000) })
+    const issue = async id => {
+      const res = await request('/api/events/ticket', { method: 'POST', headers: headers(id) })
+      assert.equal(res.status, 200)
+      return (await res.json()).ticket
+    }
+    const stream = ticket => request('/api/events?ticket=' + ticket)
+    const open = async id => {
+      const res = await stream(await issue(id))
+      assert.equal(res.status, 200)
+      const reader = res.body.getReader()
+      assert.match(new TextDecoder().decode((await reader.read()).value), /connected/)
+      return reader
+    }
+    const first = await open('A')
+    const second = await open('B')
+    const ticketA = await issue('A')
+    const ticketB = await issue('B')
+    gateway.mediaTickets.set('media-A', { deviceId: 'A', expiresAt: Date.now() + 30000 })
+    gateway.mediaTickets.set('media-B', { deviceId: 'B', expiresAt: Date.now() + 30000 })
+    gateway.pauseDevice('A')
+    assert.equal(listeners.size, 1, '暂停 A 必须立即退订，保留 B')
+    assert.equal(gateway.activeSse.size, 1)
+    for (const send of listeners) send({ rpcId: 'next-output', method: 'session/event', payload: { sessionId: 'test' } })
+    assert.equal((await first.read()).done, true)
+    assert.match(new TextDecoder().decode((await second.read()).value), /next-output/)
+    assert.equal(gateway.mediaTickets.has('media-A'), false)
+    assert.equal(gateway.mediaTickets.has('media-B'), true)
+    gateway.resumeDevice('A')
+    assert.equal((await stream(ticketA)).status, 401, '恢复后旧票也作废')
+    assert.ok(gateway.sseTickets.has(ticketB))
+    const again = await open('A')
+    const stale = await issue('A')
+    gateway.blacklistDevice('A')
+    assert.equal((await again.read()).done, true)
+    gateway.unblacklistDevice('A')
+    assert.equal((await stream(stale)).status, 401)
+    assert.equal(gateway.activeSse.size, 1)
+    const forgotten = await issue('A')
+    gateway.revokeDevice('A')
+    assert.equal((await stream(forgotten)).status, 401)
+    const server = gateway.server
+    gateway.setConfig({ presetWorkspaceRoots: ['test'], pauseOnLock: false, expiresAt: Date.now() + 60000 })
+    assert.equal(gateway.server, server)
+    assert.ok(gateway.sseTickets.has(ticketB))
+    assert.equal(listeners.size, 1)
+    gateway.setConfig({ token: 'rotated' })
+    assert.equal(listeners.size, 0)
+    assert.equal(gateway.sseTickets.size + gateway.mediaTickets.size, 0)
+    assert.equal((await stream(ticketB)).status, 401)
+    console.log('✓ B1 双设备暂停、拉黑、撤销、令牌轮换与未用票失效')
+
+    const action = outcome => request('/api/action', {
+      method: 'POST', headers: headers('B'),
+      body: JSON.stringify({ action: 'interactions.respondApproval', sessionId: 's', approvalId: 'a', outcome }),
+    })
+    for (const value of [undefined, null, 'approve', '', 1, true, ['allowed-once']]) assert.equal((await action(value)).status, 400)
+    assert.deepEqual(outcomes, [])
+    for (const value of ['allowed-once', 'rejected']) assert.equal((await action(value)).status, 200)
+    assert.deepEqual(outcomes, ['allowed-once', 'rejected'])
+    console.log('✓ F1 无效审批值不会向上游发送应答')
+
+    const data = config.get()
+    data.chatSessions = { sample: { label: '(纯对话) test', sessionId: 'private-session' } }
+    data.appearance.window.path = resolve('assets/icon.png')
+    for (const url of ['/wallpaper', '/api/info', '/api/wallpapers']) {
+      assert.equal((await request(url)).status, 401)
+    }
+    assert.equal((await request('/')).status, 200)
+    const authorized = { headers: headers('B') }
+    assert.equal((await request('/wallpaper', authorized)).status, 404, '手机不沿用桌面壁纸')
+    const info = await request('/api/info', authorized)
+    assert.deepEqual((await info.json()).chatSessionIds, ['private-session'])
+    assert.equal(info.headers.get('cache-control'), 'no-store')
+    data.appearance.phone.path = data.appearance.window.path
+    const image = await request('/wallpaper', authorized)
+    assert.equal(image.status, 200)
+    assert.equal(image.headers.get('cache-control'), 'no-store')
+    await image.arrayBuffer()
+    gateway.pauseDevice('B')
+    assert.equal((await request('/wallpaper', authorized)).status, 401)
+    gateway.resumeDevice('B')
+    await issue('B')
+    gateway.stop()
+    assert.equal(gateway.sseTickets.size + gateway.mediaTickets.size, 0)
+    console.log('✓ F3 通用外壳公开，个人信息和手机壁纸需要授权且不缓存')
+  } finally { gateway.stop() }
+}
+
+// 用真实 EventHub 测试已打开的 SSE。心跳和网关连接不能替代上游会话订阅。
+{
+  const { EventHub } = require('../dist/main/event-hub.js')
+  const links = []
+  const manager = Object.assign(new EventEmitter(), {
+    status: () => ({ state: 'running' }),
+    client: () => ({
+      openMux: (emit, status) => { links.push({ emit, status }); return () => {} },
+    }),
+  })
+  const hub = new EventHub(manager)
+  const gateway = new RemoteGateway(makeConfig(), manager, hub)
+  gateway.start()
+  try {
+    await once(gateway.server, 'listening')
+    const base = 'http://127.0.0.1:' + gateway.server.address().port + '/api/events'
+    const headers = { authorization: 'Bearer test-token', 'x-dsh-device': 'status' }
+    const { ticket } = await (await fetch(base + '/ticket', { method: 'POST', headers })).json()
+    const response = await fetch(base + '?ticket=' + ticket, { signal: AbortSignal.timeout(5000) })
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    let buffer = ''
+    const untilFrame = async expected => {
+      while (!buffer.includes(expected)) {
+        const next = await reader.read()
+        assert.equal(next.done, false)
+        buffer += next.value
+      }
+      buffer = buffer.slice(buffer.indexOf(expected) + expected.length)
+    }
+    await untilFrame('event: upstream\ndata: false')
+    links[0].status(true)
+    await untilFrame('event: upstream\ndata: true')
+    links[0].emit({ method: 'approval/requested', rpcId: 'old', payload: { sessionId: 'chat' } })
+    await untilFrame('"old"')
+    manager.emit('status', { state: 'stopped' })
+    await untilFrame('event: upstream\ndata: false')
+    manager.emit('status', { state: 'running' })
+    links[0].status(true)
+    assert.equal(hub.isConnected(), false, '忽略旧进程迟到的就绪回调')
+    assert.equal(hub.pending.size, 0)
+    links[1].status(true)
+    await untilFrame('event: upstream\ndata: true')
+    links[1].status(false)
+    await untilFrame('event: upstream\ndata: false')
+    assert.equal(gateway.activeSse.size, 1)
+    gateway.stop()
+    assert.equal(hub.connectionListeners.size, 0)
+    console.log('✓ B3 手机保持连接时上游独立重启、短暂掉线、旧审批清理与状态退订')
+  } finally { gateway.stop(); hub.dispose() }
+}
+
 // ---- blacklistDevice 只断开目标设备 ----
 {
   const gateway = new RemoteGateway(makeConfig(), harness, events)
@@ -158,42 +319,89 @@ const harness = { client: () => ({}), status: () => ({ state: 'stopped' }), base
   gateway.stop()
 }
 
-// ---- 绑定地址失效时的回退与可恢复性 ----
-// 场景:用户选了「仅当前局域网 IP」,之后换了网络 —— 配置里的地址不再属于本机。
-// 修前:listen 报 EADDRNOTAVAIL,但 server 引用仍被赋值,于是
-//   ① 界面按 server !== null 显示"已监听",用户不知道其实没监听;
-//   ② start() 因 server !== null 直接 return,点「重新启用」永远无效,只能重启应用。
+// 只用回环真实监听。通过模拟网卡验证指定 IP、主动选择全部网卡及地址失效。
 {
   const config = makeConfig()
-  // 用 RFC5737 文档保留地址,保证不属于本机。
-  config.update('remote', { bindHost: '203.0.113.7', port: 0 })
+  config.update('remote', { enabled: false, bindHost: '203.0.113.7' })
   const gateway = new RemoteGateway(config, harness, events)
-
   gateway.start()
-  // 等待条件必须用「是否等于 '(未监听)'」而不是 `=== null`:
-  // state().listenHost 为显示友好返回的是字符串 '(未监听)' 而非 null,
-  // 写 `=== null` 会让循环一次都不执行,进而误判成"回退失败"。
-  let state = gateway.state()
-  for (let i = 0; i < 200 && state.listenHost === '(未监听)'; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    state = gateway.state()
-  }
-
-  check('失效地址回退到 0.0.0.0', state.listenHost, '0.0.0.0')
-  check('回退原因如实上报', typeof state.lastError === 'string' && state.lastError.includes('203.0.113.7'), true)
-  check('回退后确实在监听', gateway.server !== null, true)
-
-  // 可恢复性:停止后能再次启动(修前 server 引用不清会导致 start() 直接 return)。
+  assert.equal(gateway.state().label, '未启用')
+  assert.equal(gateway.state().listenHost, null)
+  assert.deepEqual(await gateway.qrDataUrls(), [])
+  assert.equal(gateway.pairUrl(), '')
+  gateway.setConfig({ enabled: true })
+  const state = gateway.state()
+  assert.equal(state.listenHost, null)
+  assert.equal(state.paused, true)
+  assert.match(state.lastError, /203\.0\.113\.7.*重新选择/)
+  assert.equal(gateway.server, null)
+  assert.equal(config.get().remote.bindHost, '203.0.113.7')
+  assert.throws(() => gateway.setPaused(false), /重新选择/)
+  gateway.setConfig({ bindHost: '127.0.0.1' })
+  assert.equal(gateway.server, null, '重选地址后由主人显式恢复')
+  gateway.setPaused(false)
+  await once(gateway.server, 'listening')
+  assert.equal(gateway.state().listenHost, '127.0.0.1')
+  assert.equal(gateway.state().label, '已监听')
+  assert.equal(gateway.pairUrl(), '', '仅回环不显示手机二维码')
+  assert.ok(gateway.state().port > 0)
+  const ips = ['192.168.1.2', '10.10.0.2', '192.168.30.2', '192.168.99.9']
+  gateway.lanAddresses = () => ips
+  gateway.canBind = () => true
+  config.update('remote', { bindHost: ips[3] })
+  gateway.listeningHost = ips[3]
+  assert.deepEqual((await gateway.qrDataUrls()).map(item => item.address), [ips[3]])
+  assert.equal(new URL(gateway.pairUrl()).hostname, ips[3])
+  config.update('remote', { bindHost: '0.0.0.0' })
+  gateway.listeningHost = '0.0.0.0'
+  assert.deepEqual((await gateway.qrDataUrls()).map(item => item.address), ips)
+  config.update('remote', { bindHost: ips[3] })
+  gateway.canBind = () => false
+  assert.equal(gateway.revalidateBinding(), false)
+  assert.equal(gateway.state().paused, true)
+  assert.equal(gateway.state().listenHost, null)
+  assert.deepEqual(await gateway.qrDataUrls(), [])
+  assert.equal(gateway.server, null)
   gateway.stop()
-  check('停止后 listenHost 归位', gateway.state().listenHost, '(未监听)')
+  console.log('✓ B2/B5 未启用、实际绑定地址二维码、启动或运行中换网暂停且不扩大监听')
+}
+
+// 写盘失败时不能把拒绝访问交给下次重启。
+{
+  const config = makeConfig()
+  const gateway = new RemoteGateway(config, harness, events)
+  config.update('remote', { approvedDevices: [{ id: 'A', label: 'test', address: '', lastSeenAt: Date.now() }] })
   gateway.start()
-  let again = gateway.state()
-  for (let i = 0; i < 200 && again.listenHost === '(未监听)'; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    again = gateway.state()
-  }
-  check('停止后可重新启用', again.listenHost, '0.0.0.0')
-  gateway.stop()
+  await once(gateway.server, 'listening')
+  const update = config.update
+  config.update = () => { throw new Error('只读') }
+  const url = new URL('http://127.0.0.1/')
+  const req = { socket: { remoteAddress: '127.0.0.1' }, headers: { authorization: 'Bearer test-token', 'x-dsh-device': 'A' } }
+  try {
+    assert.throws(() => gateway.pauseDevice('A'), /重启/)
+    assert.equal(gateway.authorized(url, req), false)
+    assert.equal(gateway.approvedDevices()[0].paused, true)
+    assert.equal(config.get().remote.approvedDevices[0].paused, undefined)
+    assert.throws(() => gateway.setPaused(true), /未保存/)
+    assert.equal(config.get().remote.paused, false)
+    assert.match(gateway.state().lastError, /重启/)
+    assert.equal(gateway.server, null)
+    config.update = update
+    gateway.setConfig({ port: 0, pauseOnLock: true })
+    gateway.restart()
+    assert.equal(gateway.server, null, '临时暂停不能因无关保存和内部重启被解除')
+    gateway.resumeDevice('A')
+    gateway.setPaused(false)
+    await once(gateway.server, 'listening')
+    assert.equal(gateway.state().lastError, null)
+    config.update('remote', { expiresAt: Date.now() - 1 })
+    config.update = () => { throw new Error('只读') }
+    assert.equal(gateway.state().enabled, false)
+    assert.equal(gateway.server, null)
+    assert.equal(gateway.authorized(url, req), false)
+    assert.match(gateway.state().lastError, /重启/)
+  } finally { gateway.stop() }
+  console.log('✓ A2/B1 暂停设备、全局暂停和到期写盘失败仍阻止访问并显示复核提示')
 }
 
 // ---- 端口被占用时:不谎报"已监听",且失败后可重试 ----
@@ -218,7 +426,7 @@ const harness = { client: () => ({}), status: () => ({ state: 'stopped' }), base
     cs = clash.state()
   }
   check('端口冲突被识别', typeof cs.lastError === 'string' && cs.lastError.includes('失败'), true)
-  check('端口冲突时不谎报已监听', cs.listenHost, '(未监听)')
+  check('端口冲突时不谎报已监听', cs.listenHost, null)
   // 关键:失败后引用已清,再次 start 会真的重试(而不是 return)。
   clash.start()
   await new Promise((resolve) => setTimeout(resolve, 50))

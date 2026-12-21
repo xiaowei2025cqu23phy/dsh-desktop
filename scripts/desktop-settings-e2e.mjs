@@ -152,6 +152,12 @@ async function exercise(app, dir) {
       await until('面板 ' + panel, () => desktop(`!document.getElementById('drawer').classList.contains('hidden')`))
       assert.equal(await visible('drawer-nav'), false)
       assert.deepEqual(await desktop(`Array.from(document.querySelectorAll('#drawer > .panel:not(.drawer-panel-hidden)'), item => item.dataset.desktopPanel)`), [panel])
+      if (panel === 'remote') {
+        await until('未启用状态', () => desktop("document.getElementById('remote-pause-status').textContent === '未启用'"))
+        assert.equal(await visible('btn-remote-pause'), false)
+        assert.equal(await visible('btn-remote-resume'), false)
+        assert.equal(await desktop("document.querySelectorAll('#remote-qr img').length"), 0)
+      }
       if (panel === 'harness') {
         assert.equal(await visible('log-view'), false)
         await desktop('document.querySelector("#harness-logs summary").click()')

@@ -123,6 +123,16 @@ export class Gateway {
     return this.request('/api/info')
   }
 
+  /** 个人图片同样走 Bearer 和设备判定，令牌不进入图片地址或缓存。 */
+  async wallpaper(): Promise<Blob | null> {
+    const res = await fetch(this.server + '/wallpaper', {
+      headers: this.headers, cache: 'no-store', redirect: 'error', credentials: 'omit',
+      signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(15000)]),
+    })
+    if (!res.ok || !res.headers.get('content-type')?.startsWith('image/')) return null
+    return res.blob()
+  }
+
   async presetRoots(): Promise<Workspace[]> {
     const data = await this.request('/api/action', { action: 'fs.list', path: '' })
     if (!Array.isArray(data.roots)) return []

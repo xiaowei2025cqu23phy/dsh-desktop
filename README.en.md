@@ -80,7 +80,7 @@ The Desktop section appears only in the embedded Web UI. If the page is still lo
 The phone client is a progressive web app (PWA) that opens in your browser. Harness keeps running on your PC, so there’s no need to enter a model API key on your phone.
 
 1. Connect both devices to the same trusted network. On your PC, open **Settings → Desktop → Mobile access (PWA)** and enable LAN access.
-2. Scan the QR code with your phone’s camera. You can also open the LAN address shown in the panel and paste the access token into your mobile browser.
+2. Scan the QR code with your phone’s camera, choose whether to remember the connection, then tap **连接**. You can also open the LAN address shown in the panel and paste the access token into your mobile browser.
 3. Search by workspace or session title. Open the conversation you just started and ask “Can you turn those colors into CSS variables?” Harness already has the context.
 
 <p align="center">
@@ -142,7 +142,7 @@ At the limit, you can choose to receive a warning or block new tasks from starti
 
 - Release packages exclude personal settings, wallpapers, keys, tokens, sessions and logs. Both packages store desktop preferences, wallpapers and logs under `%APPDATA%\DeepSeek Harness Desktop`. The uninstaller leaves this folder in place.
 - Harness manages sessions and model settings locally under `~/.dsh` by default. Set `DSH_HOME` to use another location. Content you send to model providers, paired devices or bots travels over the corresponding channel.
-- **在此设备上记住连接** (Remember this connection) is checked by default. It saves the gateway address and token in the phone’s browser. On a shared device, uncheck it and clear saved connection details under **连接与外观** when finished.
+- New connections are temporary by default. Select **在此设备上记住连接** (Remember this connection) to store the address and token in that browser and reconnect automatically. Clear them under **连接与外观**.
 
 ## Development
 
@@ -165,7 +165,7 @@ npm start
 | --- | --- |
 | `npm run build` | Compiles the main process, preload scripts, renderer and phone client with TypeScript, bundles the PWA with esbuild and copies static assets into `dist/`. |
 | `npm run verify` | Runs three TypeScript checks, checkJs for `scripts/`, the build, ESLint and `npm test`. |
-| `npm test` | Runs 13 offline suites covering commands, protocol, settings, approvals, storage, budgets, the gateway and PWA. It skips the packaging check if there’s no packaged build. |
+| `npm test` | Runs offline suites covering commands, protocol, settings, approvals, storage, budgets, the gateway and PWA. It skips the packaging check if there’s no packaged build. |
 | `npm run lint` | Runs ESLint on its own. |
 | `npm run smoke` | Tests the protocol with real Harness, a temporary `DSH_HOME` and a local mock model. |
 | `npm run test:settings` | Checks the official settings UI, all 12 panels, toggle synchronization and fallback behavior in an isolated Electron instance. |

@@ -33,6 +33,8 @@ export class EventHub {
   private stopMux: (() => void) | null = null
   private subscribers = new Set<MuxSubscriber>()
   private connected = false
+  private generation = 0
+  private connectionListeners = new Set<(connected: boolean) => void>()
   // 只在当前连接的内存里保留未决请求。会话历史不包含 waterfall 帧。
   private pending = new Map<string, ServerRequest>()
   /** 会话 → 派生活动行。 */
@@ -54,13 +56,19 @@ export class EventHub {
   }
 
   /** 订阅会话事件流,返回退订函数。 */
-  subscribe(callback: MuxSubscriber, options?: { replayPending: boolean }): () => void {
+  subscribe(callback: MuxSubscriber, options?: { replayPending: boolean; onConnection?: (connected: boolean) => void }): () => void {
+    const connection = options?.onConnection
+    if (connection) {
+      connection(this.connected)
+      this.connectionListeners.add(connection)
+    }
     if (options?.replayPending) {
       for (const request of this.pending.values()) callback(request)
     }
     this.subscribers.add(callback)
     return () => {
       this.subscribers.delete(callback)
+      if (connection) this.connectionListeners.delete(connection)
     }
   }
 
@@ -68,9 +76,21 @@ export class EventHub {
     return this.connected
   }
 
+  private setConnected(connected: boolean): void {
+    // 交互只在原来的上游连接中有效。断开后不得重放陈旧审批。
+    if (!connected) this.pending.clear()
+    if (this.connected === connected) return
+    this.connected = connected
+    for (const notify of this.connectionListeners) {
+      try { notify(connected) } catch { /* 单个订阅者不影响其它设备 */ }
+    }
+  }
+
   private attach(): void {
     if (this.stopMux !== null) return
+    const generation = ++this.generation
     this.stopMux = this.harness.client().openMux((frame) => {
+      if (generation !== this.generation) return
       // 转发会话事件 + 审批/提问帧(否则手机端等不到审批请求,任务会卡住)。
       if (frame.method !== 'session/event' &&
           frame.method !== 'approval/requested' && frame.method !== 'approval/resolved' &&
@@ -93,16 +113,16 @@ export class EventHub {
         }
       }
     }, (ok) => {
-      this.connected = ok
+      if (generation === this.generation) this.setConnected(ok)
     })
   }
 
   private detach(): void {
     if (!this.stopMux) return
-    this.stopMux?.()
+    this.generation++
+    this.stopMux()
     this.stopMux = null
-    this.connected = false
-    this.pending.clear()
+    this.setConnected(false)
     this.derived.clear()
     // 物理连接的短暂中断由 mux 自行恢复。托管进程退出后不会再有 turn/end。
     this.settleStaleRows('托管服务已停止，会话跟踪中断')
@@ -112,6 +132,7 @@ export class EventHub {
     this.harness.off('status', this.onStatus)
     this.detach()
     this.subscribers.clear()
+    this.connectionListeners.clear()
   }
 
   /** 活动表所在配置仓库:优先构造时注入的,否则取进程内当前实例。 */

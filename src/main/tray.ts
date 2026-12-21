@@ -13,7 +13,7 @@ export interface TrayDeps {
   screensaver: ScreensaverController
   updater?: UpdateChecker
   /** 远程访问暂停开关(桌面端掌握连接控制权)。 */
-  remoteControl?: { paused: () => boolean; toggle: () => void }
+  remoteControl?: { state: () => { enabled: boolean; paused: boolean; label: string; lastError: string | null }; toggle: () => void }
   showMainWindow: () => void
   openWebUi: () => void
   quit: () => void
@@ -52,11 +52,12 @@ export class AppTray {
     }
     const hasUpdate = this.deps.updater?.hasUpdate() === true
     const updateInfo = this.deps.updater?.getInfo()
-    const remotePaused = this.deps.remoteControl?.paused() === true
+    const remote = this.deps.remoteControl?.state()
+    const remotePaused = remote?.enabled && remote.paused
     const menu = Menu.buildFromTemplate([
       { label: `DeepSeek Harness Desktop — ${stateLabel[status.state] ?? status.state}`, enabled: false },
       { label: `地址:${status.baseUrl}`, enabled: false },
-      ...(remotePaused ? [{ label: '🔒 远程访问:已暂停', enabled: false }] : []),
+      ...(remote ? [{ label: `远程访问 · ${remote.label}${remote.lastError ? '（请查看手机访问设置）' : ''}`, enabled: false }] : []),
       ...(hasUpdate && updateInfo !== undefined
         ? [
             { type: 'separator' as const },
@@ -71,7 +72,7 @@ export class AppTray {
       { type: 'separator' },
       { label: '显示主窗口', click: () => this.deps.showMainWindow() },
       { label: '打开 Web UI', click: () => this.deps.openWebUi() },
-      ...(this.deps.remoteControl !== undefined
+      ...(remote?.enabled
         ? [
             {
               label: remotePaused ? '▶ 恢复远程访问' : '⏸ 暂停远程访问(立即断开)',

@@ -19,17 +19,28 @@ export function initAppearance(): (api?: Gateway, position?: { x: number; y: num
     }
   }
   select(stored('dsh-theme') || 'aurora')
-  let server = ''
+  let connection: Gateway | undefined
+  let url: string | undefined
+  let revision = 0
   function apply(): void {
+    const id = ++revision
     wallpaper.hidden = true
-    if (server && enabled.checked) wallpaper.src = server + '/wallpaper?t=' + Date.now()
-    else wallpaper.removeAttribute('src')
+    wallpaper.removeAttribute('src')
+    if (url) URL.revokeObjectURL(url)
+    url = undefined
+    const api = connection
+    if (!api || !enabled.checked) return
+    void api.wallpaper().then(image => {
+      if (!image || id !== revision || api.closed) return
+      url = URL.createObjectURL(image)
+      wallpaper.src = url
+    }).catch(() => { /* 无图片或认证已失效，保留主题背景 */ })
   }
-  wallpaper.onload = () => { wallpaper.hidden = !enabled.checked || !server }
+  wallpaper.onload = () => { wallpaper.hidden = !enabled.checked || !url || wallpaper.src !== url }
   wallpaper.onerror = () => { wallpaper.hidden = true }
   enabled.onchange = () => { save('dsh-use-wallpaper', enabled.checked ? '1' : '0'); apply() }
   return (api, position) => {
-    server = api?.server ?? ''
+    connection = api
     const { x, y } = position ?? { x: .5, y: .5 }
     wallpaper.style.setProperty('--wallpaper-position', `${x * 100}% ${y * 100}%`)
     apply()

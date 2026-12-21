@@ -57,7 +57,7 @@ function fixture(dir) {
       token: randomUUID(), expiresAt: null, blacklistedDevices: [], approvedDevices: [],
       presetWorkspaceRoots: [preset],
     },
-    appearance: { phone: wallpaper, window: wallpaper }, chatSessions: {},
+    appearance: { phone: { ...wallpaper, path: resolve('assets/icon.png') }, window: wallpaper }, chatSessions: {},
   }
   const config = {
     get: () => store, appendAudit: () => {}, activities: () => [], upsertActivity: () => {},
@@ -135,6 +135,7 @@ function fixture(dir) {
   function event(type, data, seq = undefined) { emit('session/event', { event: { type, data, seq } }) }
   return {
     gateway, hub, store, preset, calls, answers, emit, event, replyData, userData,
+    status: state => harness.emit('status', { state }),
     holdCatalog() {
       let release
       pendingCatalog = new Promise(resolve => { release = resolve })
@@ -194,6 +195,8 @@ async function exercise(app, BrowserWindow, dir) {
     await fill('#conn-token', token)
     await click('#btn-connect')
     await wait(connected)
+    assert.equal(await js("localStorage.getItem('dsh-token')"), null)
+    await wait("!q('#wallpaper').hidden && q('#wallpaper').src.startsWith('blob:')")
     await capture('sessions')
     assert.equal(store.remote.approvedDevices.length, 1)
     await fill('#session-search', '轻舟')
@@ -270,7 +273,7 @@ async function exercise(app, BrowserWindow, dir) {
     await wait("q('.approval .primary').getBoundingClientRect().bottom <= q('#chat-stream').getBoundingClientRect().bottom")
     await wait("!q('#toast-host').childElementCount")
     await capture('approval')
-    gateway.disconnectAllSse()
+    gateway.disconnect()
     await wait("q('#view-main').dataset.link === 'retrying'")
     await wait(connected + " && !!q('.approval') && !q('#interactions').inert")
     assert.equal(await js("document.querySelectorAll('.approval').length"), 1)
@@ -302,6 +305,22 @@ async function exercise(app, BrowserWindow, dir) {
     await capture('wide')
     await resize(390, 844)
     console.log('✓ SSE 重连、历史去重、待处理卡片恢复与实际响应协议')
+    const sends = test.calls.filter(c => c.method === 'session.prompt').length
+    const catalogCalls = test.calls.filter(c => c.method === 'models.catalog').length
+    await fill('#chat-input', '断线草稿')
+    test.emit('approval/requested', { approvalId: 'old', toolName: 'test' }, 'old-request')
+    await wait("!!q('.approval')")
+    test.status('stopped')
+    await wait("q('#view-main').dataset.link === 'upstream' && q('#btn-chat-send').disabled && !q('.approval')")
+    assert.equal(gateway.activeSse.size, 1, '网关仍连接，只有上游不可用')
+    assert.equal(hub.pending.size, 0)
+    assert.equal(await js("q('#wallpaper').hasAttribute('src')"), false)
+    test.status('running')
+    await wait(connected + " && !q('#btn-chat-send').disabled && !q('.approval')")
+    await until('上游恢复后重读模型', () => test.calls.filter(c => c.method === 'models.catalog').length > catalogCalls)
+    assert.equal(await js("q('#chat-input').value"), '断线草稿')
+    assert.equal(test.calls.filter(c => c.method === 'session.prompt').length, sends)
+    console.log('✓ 手机保持打开，上游断开时清空审批、停发，重连恢复模型与草稿且不重发')
     await click('#btn-more')
     await click('#btn-archive')
     await wait("!q('#sheet').open")
@@ -329,11 +348,20 @@ async function exercise(app, BrowserWindow, dir) {
     assert.equal(await js("document.documentElement.dataset.theme"), 'tide')
     await click('#btn-forget')
     await wait("!q('#view-connect').hidden")
+    assert.equal(await js("q('#wallpaper').hasAttribute('src')"), false)
     assert.equal(await js("localStorage.getItem('dsh-token')"), null)
     assert.equal(await js("q('#messages').childElementCount"), 0)
     console.log('✓ 归档与恢复、三种新对话目录、切换主题与清除连接')
     await wait(`'serviceWorker' in navigator && !!navigator.serviceWorker.controller`)
     await win.loadURL(base + '/?token=' + token)
+    await wait("!q('#view-connect').hidden && q('#conn-token').value && !q('#remember').checked && !q('#remember').disabled")
+    assert.equal(wc.getURL(), base + '/')
+    assert.equal(await js("localStorage.getItem('dsh-token')"), null)
+    await click('#remember')
+    await click('#btn-connect')
+    await wait(connected)
+    assert.equal(await js("localStorage.getItem('dsh-token')"), token)
+    await win.loadURL(base + '/')
     await wait(connected)
     assert.equal(wc.getURL(), base + '/')
     assert.ok(await js(`caches.keys().then(async keys => {
@@ -346,7 +374,7 @@ async function exercise(app, BrowserWindow, dir) {
     await fill('#conn-server', 'http://localhost')
     assert.equal(await js("q('#conn-token').value.length"), 0)
     await fill('#conn-server', base + '/#token=' + token)
-    await click('#remember')
+    assert.equal(await js("q('#remember').checked"), false)
     await click('#btn-connect')
     await wait(connected)
     assert.equal(await js("localStorage.getItem('dsh-token')"), null)

@@ -163,8 +163,11 @@ interface DesktopApi {
     getConfig(): Promise<RemoteConfigView>
     setConfig(patch: object): Promise<RemoteConfigView>
     lanAddresses(): Promise<string[]>
-    /** 实际监听状态:listenHost 为 null 表示未监听;lastError 给出失败/回退原因。 */
-    state(): Promise<{ enabled: boolean; paused: boolean; bindHost: string; listenHost: string | null; lastError: string | null }>
+    /** listenHost 为 null 时不可配对，addresses 只含绑定的局域网地址。 */
+    state(): Promise<{
+      enabled: boolean; paused: boolean; label: string; bindHost: string; listenHost: string | null
+      lastError: string | null; port: number; addresses: string[]; https: boolean; expiresAt: number | null
+    }>
     httpsCertInfo(): Promise<{ enabled: boolean; fingerprint: string | null; hosts: string[] }>
     pairUrl(): Promise<string>
     qrDataUrls(): Promise<Array<{ address: string; url: string; dataUrl: string | null }>>

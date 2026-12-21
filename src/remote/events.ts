@@ -1,20 +1,27 @@
 import { AuthError, type Frame, type Gateway } from './api'
 import { isRecord } from './util'
 
-export type LinkState = 'connecting' | 'online' | 'retrying' | 'denied'
+export type LinkState = 'connecting' | 'online' | 'upstream' | 'retrying' | 'denied'
+
+type StreamEvent = Frame | { upstream: boolean }
 
 /** 一次网络读取可能跨多个事件，或止于一个 UTF-8 字符中间。注释心跳不生成业务事件。 */
 export class EventDecoder {
   private decoder = new TextDecoder()
   private buffer = ''
 
-  push(bytes: Uint8Array): Frame[] {
+  push(bytes: Uint8Array): StreamEvent[] {
     const records = (this.buffer + this.decoder.decode(bytes, { stream: true })).split(/\r?\n\r?\n/)
     this.buffer = records.pop() ?? ''
-    const frames: Frame[] = []
+    const frames: StreamEvent[] = []
     for (const record of records) {
       const data = record.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5)).join('\n')
       if (!data) continue
+      if (/^event:\s*upstream\s*$/m.test(record)) {
+        const value = data.trim()
+        if (value === 'true' || value === 'false') frames.push({ upstream: value === 'true' })
+        continue
+      }
       try {
         const frame: unknown = JSON.parse(data)
         if (isRecord(frame) && typeof frame.method === 'string' && typeof frame.rpcId === 'string' &&
@@ -68,14 +75,19 @@ export function watchEvents(
       if (attempt !== active) return
       const reader = response.body.getReader()
       const decoder = new EventDecoder()
-      onStatus('online')
+      let upstream: boolean | undefined
       while (attempt === active) {
         const { value, done } = await reader.read()
         if (attempt !== active) return
         if (done) break
         arm()
         delay = 1000
-        for (const frame of decoder.push(value)) onFrame(frame)
+        for (const frame of decoder.push(value)) {
+          if ('upstream' in frame) {
+            if (frame.upstream !== upstream) onStatus(frame.upstream ? 'online' : 'upstream')
+            upstream = frame.upstream
+          } else onFrame(frame)
+        }
       }
     } catch (error) {
       if (attempt !== active) return

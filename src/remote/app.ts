@@ -18,7 +18,7 @@ const stop = $<HTMLButtonElement>('btn-chat-stop')
 const model = $<HTMLButtonElement>('btn-chat-model')
 const sheet = $<HTMLDialogElement>('sheet')
 const appearance = initAppearance()
-const linkLabels = { connecting: '连接中…', online: '已连接', retrying: '重连中…', denied: '请重新配对' }
+const linkLabels = { connecting: '连接中…', online: '已连接', upstream: '电脑已连接，服务未就绪', retrying: '手机重连中…', denied: '请重新配对' }
 
 function resizeInput(): void {
   input.style.height = 'auto'
@@ -29,6 +29,7 @@ function init(api: Gateway, catalog: Catalog): void {
   let chat: Conversation | undefined
   let link: LinkState = 'connecting'
   let synced = false
+  let connection = 0
   const drafts = new Map<string, string>()
   const requests = new Requests(api, () => {
     list.render()
@@ -50,7 +51,8 @@ function init(api: Gateway, catalog: Catalog): void {
 
   function updateChat(): void {
     const online = link === 'online'
-    $('link-state').textContent = linkLabels[link]
+    $('link-state').textContent = link === 'upstream' ? '服务未就绪' : linkLabels[link]
+    for (const id of ['btn-new-session', 'btn-empty-new', 'btn-more']) $<HTMLButtonElement>(id).disabled = !online
     main.dataset.link = link
     const status = $('chat-status')
     status.textContent = linkLabels[link]
@@ -138,25 +140,33 @@ function init(api: Gateway, catalog: Catalog): void {
 
   const events = watchEvents(api, next => {
     link = next
+    const id = ++connection
     if (next === 'online') {
-      // 重连时由网关补发仍有效的请求，历史仅续接已提交的消息。
-      requests.clear()
+      // 只重读状态，绝不重发未确认的消息或审批。网关会重放当前连接中仍有效的请求。
       void chat?.load()
-      if (synced) void list.load()
+      void list.load(true)
+      if (synced) {
+        void api.rpc('models.catalog').then(fresh => {
+          if (api.closed || connection !== id) return
+          catalog = fresh
+          updateChat()
+        }).catch(() => { /* 仍可在选模时主动刷新 */ })
+      }
       synced = true
-    } else if (next === 'denied') {
-      toast('请在电脑端检查手机访问权限，并重新扫码', true)
+      void api.info().then(info => {
+        if (api.closed || connection !== id) return
+        list.setBots(info.chatSessionIds ?? [])
+        appearance(api, info.wallpaperPosition)
+      }).catch(() => { /* 保留通用背景 */ })
+    } else {
+      requests.clear()
+      list.render()
+      appearance()
+      if (next === 'denied') toast('请在电脑端检查手机访问权限，并重新扫码', true)
     }
     $('interactions').inert = next !== 'online'
     updateChat()
   }, receive)
-  void list.load()
-  void api.info().then(info => {
-    if (!api.closed) {
-      list.setBots(info.chatSessionIds ?? [])
-      appearance(api, info.wallpaperPosition)
-    }
-  }).catch(() => { if (!api.closed) appearance(api) })
 
   async function prompt(mode: 'queue' | 'steer'): Promise<void> {
     const current = chat
@@ -181,7 +191,7 @@ function init(api: Gateway, catalog: Catalog): void {
       if (wasRunning) toast(mode === 'steer' ? '指令已插入' : '消息已排队')
     } catch (error) {
       current.running = wasRunning
-      if (!api.closed) toast('发送失败，' + errorMessage(error), true)
+      if (!api.closed) toast('发送失败或结果未确认，请先核对历史再重试。' + errorMessage(error), true)
     } finally {
       current.sending = false
       if (!api.closed) updateChat()

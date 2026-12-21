@@ -1018,67 +1018,82 @@ function applyBeadsEffect(canvas: HTMLCanvasElement): void {
 
 // ---- 远程访问 ----
 
+type RemoteState = Awaited<ReturnType<typeof API.remote.state>>
+let remoteRevision = 0
+let remoteSnapshot = ''
+
 async function loadRemoteConfig(): Promise<void> {
   try {
     const config = await API.remote.getConfig()
-    input('remote-enabled').checked = config.enabled
-    input('remote-port').value = '' + config.port
-    input('remote-token').value = '' + config.token
+    input('remote-port').value = String(config.port)
+    input('remote-token').value = config.token
     input('remote-pause-on-lock').checked = config.pauseOnLock !== false
     input('remote-https').checked = config.https === true
     void renderHttpsCert(config.https === true)
-    const bindSelect = $id('remote-bind') as HTMLSelectElement
-    bindSelect.value = config.bindHost === '0.0.0.0' || !config.bindHost ? '0.0.0.0' : 'lan'
-    await renderRemoteBindStatus(config.bindHost || '0.0.0.0')
-    await renderRemoteDevices()
-    renderRemotePause(config.paused === true)
-    const expiry = $id('remote-expiry') as HTMLSelectElement
+    const expiry = select('remote-expiry')
     if (config.expiresAt === null) expiry.value = '0'
     else {
       const minutes = Math.max(1, Math.round((config.expiresAt - Date.now()) / 60000))
       expiry.value = minutes <= 30 ? '30' : minutes <= 120 ? '120' : '480'
-      $id('remote-expiry-status').textContent = `将在 ${new Date(config.expiresAt).toLocaleString()} 自动关闭`
     }
     const presetRootsEl = $id('remote-preset-roots') as HTMLTextAreaElement
     presetRootsEl.value = (config.presetWorkspaceRoots ?? []).join('\n')
-    await renderQr()
+    await Promise.all([refreshRemoteState(true), renderRemoteDevices()])
   } catch (error) {
     toast(`读取远程配置失败:${String(error)}`, 'error')
   }
 }
 
-/**
- * 监听状态提示。
- *
- * 不只看配置里的 bindHost(那是"想监听什么"),还查实际状态(那是"真的监听到了什么"):
- * 写死局域网 IP 后换网络会让地址失效,此时网关会回退到 0.0.0.0 或直接监听失败,
- * 只读配置会让界面显示"仅监听 10.x.x.x"而用户完全不知道已经变了。
- */
-async function renderRemoteBindStatus(bindHost: string): Promise<void> {
-  const el = $id('remote-bind-status')
-  let state: Awaited<ReturnType<typeof API.remote.state>> | null = null
+/** 轮询只在面板可见时更新监听信息，避免覆盖正在编辑的端口、路径或反复生成二维码。 */
+async function refreshRemoteState(force = false): Promise<void> {
+  if (!force && !$id('remote-enabled').getClientRects().length) return
+  const revision = ++remoteRevision
   try {
-    state = await API.remote.state()
+    const [state, ips] = await Promise.all([API.remote.state(), API.remote.lanAddresses()])
+    const snapshot = JSON.stringify([state, ips])
+    if (revision !== remoteRevision || (!force && remoteSnapshot === snapshot)) return
+    const { enabled, paused, label, bindHost, listenHost, lastError, expiresAt } = state
+    input('remote-enabled').checked = enabled
+    $id('btn-remote-pause').classList.toggle('hidden', !enabled || paused)
+    $id('btn-remote-resume').classList.toggle('hidden', !enabled || !paused)
+    $id('remote-pause-status').textContent = label + (paused && enabled ? '，恢复需在电脑端操作' : '')
+    $id('remote-pause-status').classList.toggle('security-warning', Boolean(lastError || (enabled && paused)))
+    $id('remote-bind-status').textContent = [
+      listenHost ? `实际监听 ${listenHost}，端口 ${state.port}` : '当前未监听',
+      lastError,
+    ].filter(Boolean).join('\n')
+    $id('remote-expiry-status').textContent = !enabled ? '' : expiresAt === null
+      ? '不会自动关闭，不用时请手动关闭。' : `将在 ${new Date(expiresAt).toLocaleString()} 自动关闭`
+    const bind = select('remote-bind')
+    bind.replaceChildren(new Option('全部网卡（0.0.0.0，默认）', '0.0.0.0'))
+    for (const ip of ips) bind.add(new Option('仅当前局域网 IP（' + ip + '）', ip))
+    if (bindHost !== '0.0.0.0' && !ips.includes(bindHost)) bind.add(new Option('已指定 ' + bindHost, bindHost))
+    if (!ips.length) {
+      const missing = new Option('未检测到可用局域网 IP', '')
+      missing.disabled = true
+      bind.add(missing)
+    }
+    bind.value = bindHost
+    await renderQr(state, revision)
+    if (revision === remoteRevision) remoteSnapshot = snapshot
   } catch {
-    // 状态查询失败时退回只读配置的静态说明,不影响面板其余部分。
+    if (revision !== remoteRevision) return
+    remoteSnapshot = ''
+    $id('remote-pause-status').textContent = '无法读取远程访问状态'
+    $id('remote-bind-status').textContent = ''
+    $id('remote-addresses').textContent = ''
+    $id('remote-qr').replaceChildren()
   }
-  const lines: string[] = []
-  if (bindHost === '0.0.0.0' || bindHost === '') {
-    lines.push('当前:监听全部网卡(0.0.0.0)。含 VPN/虚拟网卡——如果你只有一张网卡,建议改为「仅当前局域网 IP」。')
-  } else {
-    lines.push(`当前:仅监听 ${bindHost}(换网络/换网卡后需重新启用)。`)
+}
+
+async function changeRemote(action: () => Promise<unknown>): Promise<void> {
+  try {
+    await action()
+  } catch (error) {
+    toast('远程访问设置未保存。' + String(error), 'error')
+  } finally {
+    await loadRemoteConfig()
   }
-  if (state !== null) {
-    if (state.lastError !== null) {
-      lines.push(`⚠️ ${state.lastError}`)
-    }
-    if (state.listenHost === null && state.enabled && state.paused !== true) {
-      lines.push('⚠️ 远程访问已启用,但网关当前**没有在监听**——手机连不上就是因为这个。改回 0.0.0.0 或重新启用可恢复。')
-    } else if (state.listenHost !== null && state.listenHost !== bindHost) {
-      lines.push(`实际监听:${state.listenHost}(已从配置的 ${bindHost} 回退)。`)
-    }
-  }
-  el.textContent = lines.join('\n')
 }
 
 /**
@@ -1106,16 +1121,6 @@ async function renderHttpsCert(enabled: boolean): Promise<void> {
   }
 }
 
-function renderRemotePause(paused: boolean): void {  const pauseBtn = $id('btn-remote-pause')
-  const resumeBtn = $id('btn-remote-resume')
-  const status = $id('remote-pause-status')
-  pauseBtn.classList.toggle('hidden', paused)
-  resumeBtn.classList.toggle('hidden', !paused)
-  status.textContent = paused ? '⚠️ 已暂停:所有远程连接已断开(桌面端掌控中)' : '运行中:手机 PWA 与 Webhook 正常响应'
-  if (paused) status.classList.add('security-warning')
-  else status.classList.remove('security-warning')
-}
-
 /**
  * 设备列表(纯桌面端管控视图):列出已连接设备(可暂停/拉黑)与已拉黑设备。
  *
@@ -1134,28 +1139,28 @@ async function renderRemoteDevices(): Promise<void> {
       const resume = document.createElement('button')
       resume.className = 'btn btn-sm'
       resume.textContent = '▶ 恢复'
-      resume.onclick = async () => { await API.remote.resumeDevice(device.id); await renderRemoteDevices() }
+      resume.onclick = () => void changeRemote(() => API.remote.resumeDevice(device.id))
       row.appendChild(resume)
     } else {
       const pause = document.createElement('button')
       pause.className = 'btn btn-sm'
       pause.textContent = '⏸ 暂停'
       pause.title = '暂停该设备连接:令牌正确也拒绝,可随时恢复'
-      pause.onclick = async () => { await API.remote.pauseDevice(device.id); await renderRemoteDevices() }
+      pause.onclick = () => void changeRemote(() => API.remote.pauseDevice(device.id))
       row.appendChild(pause)
     }
     const black = document.createElement('button')
     black.className = 'btn btn-sm btn-danger'
     black.textContent = '🚫 拉黑'
     black.title = '拉黑:令牌正确也拒绝,并永久加入黑名单'
-    black.onclick = async () => { await API.remote.blacklistDevice(device.id); await renderRemoteDevices() }
+    black.onclick = () => void changeRemote(() => API.remote.blacklistDevice(device.id))
     row.appendChild(black)
     const revoke = document.createElement('button')
     revoke.className = 'btn btn-sm btn-danger'
     revoke.textContent = '⏻ 断开'
     // 诚实措辞:断开只是立即断开并移除记录,不构成拒绝——该设备下次带令牌连接会被重新登记。
     revoke.title = '立即断开该设备并移除记录(不会阻止它再次连接;要永久拒绝请用「拉黑」)'
-    revoke.onclick = async () => { await API.remote.revokeDevice(device.id); await renderRemoteDevices() }
+    revoke.onclick = () => void changeRemote(() => API.remote.revokeDevice(device.id))
     row.appendChild(revoke)
     approvedHost.appendChild(row)
   })
@@ -1166,50 +1171,41 @@ async function renderRemoteDevices(): Promise<void> {
     const unblack = document.createElement('button')
     unblack.className = 'btn btn-sm'
     unblack.textContent = '解除拉黑'
-    unblack.onclick = async () => { await API.remote.unblacklistDevice(device.id); await renderRemoteDevices() }
+    unblack.onclick = () => void changeRemote(() => API.remote.unblacklistDevice(device.id))
     row.appendChild(unblack)
     blacklistHost.appendChild(row)
   })
 }
 
-async function renderQr(): Promise<void> {
+async function renderQr(state: RemoteState, revision: number): Promise<void> {
   const wrap = $id('remote-qr')
-  wrap.innerHTML = ''
-  const config = await API.remote.getConfig()
-  const addresses = await API.remote.lanAddresses()
-  $id('remote-addresses').textContent =
-    addresses.length > 0 ? `手机与电脑连接同一 WiFi,扫码或访问:\n${addresses.map((a) => `${config.https ? 'https' : 'http'}://${a}:${config.port}`).join('\n')}` : '(未检测到局域网地址)'
-  if (!config.enabled || config.token === '') {
-    const empty = document.createElement('div')
-    empty.className = 'qr-empty'
-    empty.textContent = '启用远程访问后显示二维码'
-    wrap.appendChild(empty)
+  wrap.replaceChildren()
+  const { addresses, https, port } = state
+  $id('remote-addresses').textContent = addresses.length
+    ? '同一局域网内扫码或访问\n' + addresses.map(ip => `${https ? 'https' : 'http'}://${ip}:${port}`).join('\n') : ''
+  if (!addresses.length) {
+    wrap.textContent = state.listenHost ? '当前没有可供手机配对的局域网地址' : '网关监听后显示配对二维码'
     return
   }
-  const pairUrl = await API.remote.pairUrl()
-  const qrList = await API.remote.qrDataUrls()
-  if (qrList.length > 0) {
-    // 每个局域网地址一个二维码:手机连哪个网络就扫哪个。
-    qrList.forEach((entry) => {
-      const cell = document.createElement('div')
-      cell.className = 'qr-cell'
+  const [pairUrl, qrList] = await Promise.all([API.remote.pairUrl(), API.remote.qrDataUrls()])
+  if (revision !== remoteRevision) return
+  for (const entry of qrList) {
+    const cell = document.createElement('div')
+    cell.className = 'qr-cell'
+    if (entry.dataUrl) {
       const img = document.createElement('img')
-      img.src = entry.dataUrl ?? ''
-      img.alt = '扫码连接'
-      img.width = 150
-      img.height = 150
-      const label = document.createElement('div')
-      label.className = 'qr-label'
-      label.textContent = entry.address
-      cell.append(img, label)
-      wrap.appendChild(cell)
-    })
-    return
+      img.src = entry.dataUrl
+      img.alt = '扫码连接 ' + entry.address
+      img.width = img.height = 150
+      cell.appendChild(img)
+    }
+    const label = document.createElement('div')
+    label.className = 'qr-label'
+    label.textContent = entry.dataUrl ? entry.address : entry.url
+    cell.appendChild(label)
+    wrap.appendChild(cell)
   }
-  const empty = document.createElement('div')
-  empty.className = 'qr-empty'
-  empty.textContent = pairUrl
-  wrap.appendChild(empty)
+  if (!qrList.length) wrap.textContent = pairUrl
 }
 
 // ---- QQ 机器人 ----
@@ -1402,14 +1398,11 @@ function bindBudgetInput(id: string, key: 'dailyBudget' | 'monthlyBudget'): void
 
 async function refreshWebhookEndpoint(): Promise<void> {
   try {
-    const remote = await API.remote.getConfig()
-    const addresses = await API.remote.lanAddresses()
-    if (!remote.enabled) {
-      $id('webhook-endpoint').textContent = '请先启用「手机访问 (PWA)」'
-      return
-    }
-    const host = addresses[0] ?? '127.0.0.1'
-    $id('webhook-endpoint').textContent = `${remote.https ? 'https' : 'http'}://${host}:${remote.port}/api/command`
+    const state = await API.remote.state()
+    const host = state.addresses[0]
+    $id('webhook-endpoint').textContent = host
+      ? `${state.https ? 'https' : 'http'}://${host}:${state.port}/api/command`
+      : `远程访问${state.label}，暂无局域网地址。`
   } catch {
     // 忽略
   }
@@ -1541,95 +1534,45 @@ function bindHarness(): void {
 }
 
 function bindRemote(): void {
-  input('remote-enabled').addEventListener('change', async () => {
+  const bind = (id: string, action: () => Promise<unknown>, event = 'change'): void => {
+    $id(id).addEventListener(event, () => void changeRemote(action))
+  }
+  bind('remote-enabled', () => {
     const enabled = input('remote-enabled').checked
-    await API.remote.setConfig({ enabled, expiresAt: enabled ? Date.now() + 120 * 60 * 1000 : null })
-    await loadRemoteConfig()
-    toast(enabled ? '远程访问已启用(默认 2 小时后自动关闭)' : '远程访问已关闭', 'ok')
+    return API.remote.setConfig({ enabled, expiresAt: enabled ? Date.now() + 120 * 60 * 1000 : null })
   })
-  select('remote-expiry').addEventListener('change', async () => {
+  bind('remote-expiry', () => {
     const minutes = Number(select('remote-expiry').value)
-    const expiresAt = minutes === 0 ? null : Date.now() + minutes * 60 * 1000
-    await API.remote.setConfig({ expiresAt })
-    $id('remote-expiry-status').textContent = expiresAt === null ? '不会自动关闭;不用时请手动关闭。' : `将在 ${new Date(expiresAt).toLocaleString()} 自动关闭`
-    toast('远程访问过期策略已更新', 'ok')
+    return API.remote.setConfig({ expiresAt: minutes === 0 ? null : Date.now() + minutes * 60 * 1000 })
   })
-  input('remote-port').addEventListener('change', async () => {
-    await API.remote.setConfig({ port: Math.max(1024, Math.min(65535, Number(input('remote-port').value) || 3082)) })
-    await renderQr()
-  })
-  $id('btn-token-regenerate').addEventListener('click', async () => {
-    const token = Array.from(crypto.getRandomValues(new Uint8Array(16))).map((b) => b.toString(16).padStart(2, '0')).join('')
+  bind('remote-port', () => API.remote.setConfig({
+    port: Math.max(1024, Math.min(65535, Number(input('remote-port').value) || 3082)),
+  }))
+  bind('btn-token-regenerate', async () => {
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b => b.toString(16).padStart(2, '0')).join('')
     await API.remote.setConfig({ token })
-    await loadRemoteConfig()
-    toast('令牌已重新生成', 'ok')
-  })
-  $id('remote-preset-roots').addEventListener('change', async () => {
-    const roots = ($id('remote-preset-roots') as HTMLTextAreaElement).value
-      .split('\n').map((s) => s.trim()).filter((s) => s !== '')
-    await API.remote.setConfig({ presetWorkspaceRoots: roots })
+    toast('令牌已重新生成，旧连接已断开', 'ok')
+  }, 'click')
+  const roots = (): string[] => ($id('remote-preset-roots') as HTMLTextAreaElement).value
+    .split('\n').map(s => s.trim()).filter(Boolean)
+  bind('remote-preset-roots', async () => {
+    await API.remote.setConfig({ presetWorkspaceRoots: roots() })
     toast('预设工作区根目录已保存', 'ok')
   })
-  $id('btn-preset-pick').addEventListener('click', async () => {
+  bind('btn-preset-pick', async () => {
     const picked = await API.dialog.pickDirectories()
-    if (picked.length === 0) return
-    const el = $id('remote-preset-roots') as HTMLTextAreaElement
-    const existing = el.value.split('\n').map((s) => s.trim()).filter((s) => s !== '')
-    const seen = new Set(existing)
-    let added = 0
-    for (const p of picked) {
-      if (!seen.has(p)) {
-        seen.add(p)
-        existing.push(p)
-        added++
-      }
-    }
-    if (added === 0) {
-      toast('所选目录已在列表中', 'ok')
-      return
-    }
-    el.value = existing.join('\n')
-    await API.remote.setConfig({ presetWorkspaceRoots: existing })
-    toast(`已添加 ${added} 个预设根目录`, 'ok')
-  })
-  // 监听地址:仅局域网 = 自动选当前第一个局域网 IP(换网络后需重新启用)。
-  select('remote-bind').addEventListener('change', async () => {
-    const mode = select('remote-bind').value
-    let bindHost = '0.0.0.0'
-    if (mode !== '0.0.0.0') {
-      const addresses = await API.remote.lanAddresses()
-      bindHost = addresses[0] ?? '0.0.0.0'
-      if (bindHost === '0.0.0.0') {
-        toast('未检测到局域网地址,保持全部网卡监听', 'error')
-        select('remote-bind').value = '0.0.0.0'
-        return
-      }
-    }
-    await API.remote.setConfig({ bindHost })
-    await renderRemoteBindStatus(bindHost)
-    toast(bindHost === '0.0.0.0' ? '已改为监听全部网卡' : `已改为仅监听 ${bindHost}`, 'ok')
-  })
-  $id('btn-remote-pause').addEventListener('click', async () => {
-    await API.remote.setPaused(true)
-    renderRemotePause(true)
-    toast('远程访问已暂停,所有连接已断开', 'ok')
-  })
-  $id('btn-remote-resume').addEventListener('click', async () => {
-    await API.remote.setPaused(false)
-    renderRemotePause(false)
-    await renderQr()
-    toast('远程访问已恢复', 'ok')
-  })
-  input('remote-pause-on-lock').addEventListener('change', async () => {
-    await API.remote.setConfig({ pauseOnLock: input('remote-pause-on-lock').checked })
-    toast(input('remote-pause-on-lock').checked ? '已开启:锁屏/睡眠时自动暂停远程访问' : '已关闭自动暂停', 'ok')
-  })
-  input('remote-https').addEventListener('change', async () => {
-    const https = input('remote-https').checked
-    await API.remote.setConfig({ https })
-    await loadRemoteConfig()
-    toast(https ? '已启用 HTTPS:手机需信任自签证书(首次访问 https:// 地址时手动信任),之后可注册离线外壳' : '已关闭 HTTPS,回到明文 HTTP(浏览器标签页模式)', 'ok')
-  })
+    if (!picked.length) return
+    const current = roots()
+    const next = [...new Set([...current, ...picked])]
+    if (next.length === current.length) return toast('所选目录已在列表中')
+    await API.remote.setConfig({ presetWorkspaceRoots: next })
+    toast(`已添加 ${next.length - current.length} 个预设根目录`, 'ok')
+  }, 'click')
+  bind('remote-bind', () => API.remote.setConfig({ bindHost: select('remote-bind').value }))
+  bind('btn-remote-pause', () => API.remote.setPaused(true), 'click')
+  bind('btn-remote-resume', () => API.remote.setPaused(false), 'click')
+  bind('remote-pause-on-lock', () => API.remote.setConfig({ pauseOnLock: input('remote-pause-on-lock').checked }))
+  bind('remote-https', () => API.remote.setConfig({ https: input('remote-https').checked }))
 }
 
 function bindQQ(): void {
@@ -2034,7 +1977,7 @@ function init(): void {
   bind()
   void showRecoveryNotice()
   void refreshStatus()
-  setInterval(() => void refreshStatus(), 2000)
+  setInterval(() => { void refreshStatus(); void refreshRemoteState() }, 2000)
   void loadAppearance()
   initPet()
 }

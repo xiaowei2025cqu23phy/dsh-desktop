@@ -10,6 +10,7 @@ export class SessionList {
   private openGroups = new Map<string, boolean>()
   private error = ''
   private fetching = false
+  private revision = 0
   private current = ''
   private formRevision = 0
 
@@ -48,8 +49,9 @@ export class SessionList {
     return !archived
   }
 
-  async load(): Promise<void> {
-    if (this.fetching) return
+  async load(force = false): Promise<void> {
+    if (this.fetching && !force) return
+    const revision = ++this.revision
     this.fetching = this.refresh.disabled = true
     this.error = ''
     this.render()
@@ -58,7 +60,7 @@ export class SessionList {
         this.api.rpc('session.list'),
         this.api.rpc('workspace.list'),
       ])
-      if (this.api.closed) return
+      if (this.api.closed || revision !== this.revision) return
       const current = this.get(this.current)
       this.index.items = sessions.items.filter(session => !session.origin)
       const fresh = this.get(this.current)
@@ -69,9 +71,9 @@ export class SessionList {
       this.index.archived = new Set(workspaces.archivedSessionIds)
       this.index.workspaces = workspaces.items
     } catch (error) {
-      this.error = errorMessage(error)
+      if (revision === this.revision) this.error = errorMessage(error)
     } finally {
-      if (!this.api.closed) {
+      if (!this.api.closed && revision === this.revision) {
         this.fetching = this.refresh.disabled = false
         this.render()
       }

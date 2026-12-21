@@ -98,6 +98,16 @@ export function initPairing(connected: (api: Gateway, catalog: Catalog) => void)
     save('dsh-server', '')
   }
   let autofilled = false
+  function remembered(): boolean {
+    return Boolean(token.value && stored('dsh-server') === server.value && stored('dsh-token') === token.value)
+  }
+  function offerPairing(): void {
+    autofilled = !!token.value
+    remember.checked = remembered()
+    mask(false)
+    if (remember.checked) void connect()
+    else if (token.value) report('配对信息已填入。默认仅本次连接，确认后点击「连接」。')
+  }
 
   async function connect(): Promise<void> {
     if (connecting) {
@@ -122,7 +132,7 @@ export function initPairing(connected: (api: Gateway, catalog: Catalog) => void)
       if (remember.checked) {
         save('dsh-server', address.server)
         save('dsh-token', token.value.trim())
-      } else forget()
+      } else if (stored('dsh-server') === address.server) forget()
       token.value = ''
       connected(api, catalog)
     } catch (error) {
@@ -141,8 +151,7 @@ export function initPairing(connected: (api: Gateway, catalog: Catalog) => void)
       closeSheet()
       server.value = link.server
       token.value = link.token
-      autofilled = true
-      void connect()
+      offerPairing()
     } catch (error) {
       toast(errorMessage(error), true)
     }
@@ -150,10 +159,10 @@ export function initPairing(connected: (api: Gateway, catalog: Catalog) => void)
 
   form.onsubmit = event => { event.preventDefault(); void connect() }
   reveal.onclick = () => mask(token.type === 'password')
-  token.oninput = () => { autofilled = false; report('') }
+  token.oninput = () => { if (autofilled) remember.checked = false; autofilled = false; report('') }
   server.oninput = () => {
     // 不将上一个地址的令牌带给用户新填写的主机。
-    if (autofilled) token.value = ''
+    if (autofilled) { token.value = ''; remember.checked = false }
     autofilled = false
     report('')
     if (server.value.includes('token=')) {
@@ -173,13 +182,11 @@ export function initPairing(connected: (api: Gateway, catalog: Catalog) => void)
   if (fromLink) {
     server.value = url.origin
     token.value = supplied('token') ?? ''
-    autofilled = true
-    if (token.value) void connect()
+    offerPairing()
   } else {
     server.value = stored('dsh-server') || url.origin
     token.value = stored('dsh-token')
-    autofilled = !!token.value
-    if (stored('dsh-server') && token.value) void connect()
+    offerPairing()
   }
   return clear => {
     if (clear) forget()
@@ -188,5 +195,6 @@ export function initPairing(connected: (api: Gateway, catalog: Catalog) => void)
     server.value = stored('dsh-server') || location.origin
     token.value = stored('dsh-token')
     autofilled = !!token.value
+    remember.checked = remembered()
   }
 }

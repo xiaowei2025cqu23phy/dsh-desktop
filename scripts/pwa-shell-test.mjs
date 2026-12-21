@@ -96,3 +96,8 @@ for (const step of [1, 5, 77, stream.length]) {
   assert.deepEqual(frames, [event, event])
 }
 console.log('✓ SSE 跨块 UTF-8、连续帧、注释心跳及坏帧容错')
+const decoder = new EventDecoder()
+assert.deepEqual(decoder.push(Buffer.from(': connected\n\n: ping\n\nevent: upst')), [])
+assert.deepEqual(decoder.push(Buffer.from('ream\ndata: false\n\n: ping\n\nevent: upstream\ndata: true\n\n' + frame)),
+  [{ upstream: false }, { upstream: true }, event])
+console.log('✓ 网关心跳和上游连接状态分开解码，恢复后保留事件顺序')

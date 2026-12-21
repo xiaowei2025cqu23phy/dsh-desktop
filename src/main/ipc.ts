@@ -81,11 +81,7 @@ export function registerIpc(deps: IpcDeps): void {
   if (deps.gateway !== undefined) {
     const gateway = deps.gateway
     ipcMain.handle('remote:getConfig', () => gateway.getConfig())
-    ipcMain.handle('remote:setConfig', (_event, patch: object) => {
-      const next = gateway.setConfig(patch)
-      gateway.restart()
-      return next
-    })
+    ipcMain.handle('remote:setConfig', (_event, patch: object) => gateway.setConfig(patch))
     ipcMain.handle('remote:lanAddresses', () => gateway.lanAddresses())
     // 运行时监听状态:配置里的 bindHost 是"想监听什么",这里是"实际监听到了什么"。
     // 换网络导致写死的局域网 IP 失效时,两者不一致,界面据此如实提示(而不是静默显示已启用)。

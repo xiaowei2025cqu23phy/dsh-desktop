@@ -323,6 +323,14 @@ try {
     const { exerciseLivePhone } = await import('./phone-browser.mjs')
     await exerciseLivePhone(require('electron').BrowserWindow, {
       origin: new URL(url).origin, token: remote.token, title, gateway, reply: kind => { nextReply = kind },
+      restart: async offline => {
+        const count = modelCalls
+        await harness.stop()
+        await offline()
+        await harness.start(true)
+        await until('手机保持打开时恢复上游', () => harness.state === 'running' && hub.isConnected(), 22 * 60_000)
+        assert.equal(modelCalls, count)
+      },
     })
   }
 
