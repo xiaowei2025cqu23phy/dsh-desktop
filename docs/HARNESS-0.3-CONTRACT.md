@@ -77,7 +77,7 @@ HTTP 200 也可能含 `result:{ok:false,error:{code,message,details}}`。例如�
 
 手机使用桌面网关独立的 Bearer 令牌和设备标识。会话操作走 `POST /api/rpc`，导出和预设根目录分别使用 `POST /api/action` 的 `session.export` 与 `fs.list`。手机不会获得上游 Harness 的登录 Cookie。
 
-每次打开或重连先用 `POST /api/events/ticket` 换取一次性票，再读取 `GET /api/events?ticket=…` 的 SSE 数据流。网关每 15 秒发送一次注释心跳。手机在 45 秒未收到任何字节时重连，并用 `session.history` 补齐当前会话的最近记录。持久事件按 `seq` 去重，实时分片由最终消息校正。
+每次打开或重连先用 `POST /api/events/ticket` 换取一次性票，再读取 `GET /api/events?ticket=…` 的 SSE 数据流。网关每 15 秒发送一次注释心跳，另用 `event: upstream` 的布尔值报告上游连接。只有上游就绪时才标为在线。手机在 45 秒未收到任何字节时重连，用 `session.history` 先取 40 条，再以 `beforeSeq` 倒查至断开前的水位。补读最多 8 页，缓存和耗时设有限制，截断时提示显示范围。读取失败保留旧水位供重试。持久事件按 `seq` 去重，实时分片由最终消息校正。
 
 EventHub 在当前托管实例的内存中按 `rpcId` 保留未决审批和提问。仅新建的 SSE 订阅要求补发，机器人和通知订阅不会重复收到提醒。手机用 `POST /api/respond` 回答。解决、取消或实例关闭后移除记录。
 

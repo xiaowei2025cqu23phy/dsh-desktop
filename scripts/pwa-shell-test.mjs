@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
-const { groupKey, groupSessions, parseAddress, EventDecoder } = require('../dist/remote/pure.js')
+const { groupKey, groupSessions, parseAddress, EventDecoder, readHistoryWindow } = require('../dist/remote/pure.js')
 const read = (path) => readFileSync(path, 'utf8')
 const html = read('src/remote/index.html')
 const css = read('src/remote/app.css')
@@ -46,6 +46,30 @@ for (const needle of ['&amp;', 'reasoning-text', 'toast-host', 'md-code', '--wal
   assert.ok(bundle.includes(needle), '产物缺少 ' + needle)
 }
 console.log(`✓ 手机外壳与打包产物一致，${all.size} 个元素，${files.length} 个模块`)
+
+// 断线期间新增消息超过最近一屏时，一直倒读到旧水位。首屏仍只读一页。
+for (const size of [0, 40, 41, 200, 201, 301, 360]) {
+  const history = Array.from({ length: size }, (_, n) => ({ event: { type: 'user/message', seq: n + 1 } }))
+  let calls = 0
+  const readPage = async beforeSeq => {
+    calls++
+    const eligible = history.filter(row => beforeSeq === undefined || row.event.seq < beforeSeq)
+    return { events: eligible.slice(-40), hasMore: eligible.length > 40, cursor: size }
+  }
+  const first = await readHistoryWindow(readPage, -1)
+  assert.equal(calls, 1)
+  assert.equal(first.clipped, size > 40)
+  assert.equal(first.events.length, Math.min(40, size))
+  calls = 0
+  const resumed = await readHistoryWindow(readPage, 0)
+  assert.equal(resumed.clipped, size > 320)
+  assert.deepEqual(resumed.events.map(event => event.seq), history.slice(-320).map(row => row.event.seq))
+  assert.ok(calls <= 8)
+}
+await assert.rejects(readHistoryWindow(async () => ({
+  events: [{ event: { type: 'user/message', seq: 80 } }], hasMore: true,
+}), 2), /未读到更早/)
+console.log('✓ 手机首屏单页、断线补页、停滞拒绝和有界显示')
 
 assert.equal(groupKey('C:\\Users\\x'), 'c:/users/x')
 assert.equal(groupKey('C:/Users/x'), 'c:/users/x')

@@ -46,7 +46,7 @@ function init(api: Gateway, catalog: Catalog): void {
   }
 
   function updateSend(): void {
-    send.disabled = steer.disabled = !chat || link !== 'online' || chat.loading || chat.sending || !input.value.trim()
+    send.disabled = steer.disabled = !chat || link !== 'online' || chat.loading || chat.syncFailed || chat.sending || !input.value.trim()
   }
 
   function updateChat(): void {
@@ -70,7 +70,7 @@ function init(api: Gateway, catalog: Catalog): void {
     const waiting = requests.waiting(id)
     const running = chat.running || waiting
     $('chat-title').textContent = sessionTitle(chat.session)
-    const activity = chat.loading ? '同步中…' : waiting ? '等你回应' : chat.stopping ? '停止中…' : running ? '生成中…' : ''
+    const activity = chat.loading ? '同步中…' : chat.syncFailed ? '历史未同步' : waiting ? '等你回应' : chat.stopping ? '停止中…' : running ? '生成中…' : ''
     if (online && activity) status.textContent = activity
     empty.querySelector('h2')!.textContent = chat.loading ? '正在同步会话…' : '想聊点什么？'
     empty.querySelector('p')!.textContent = chat.loading ? '' : '输入第一条消息，开始这次对话。'

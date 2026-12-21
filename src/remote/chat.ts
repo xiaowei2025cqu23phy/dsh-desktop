@@ -1,5 +1,6 @@
 import type { Gateway, SessionEvent } from './api'
 import type { Model, Session } from './sessions'
+import { readHistoryWindow } from './history'
 import { $, blocksParts, element, errorMessage, icon, isRecord, renderMarkdown, toast, type ImagePart } from './util'
 
 function markdown(node: HTMLElement, text: string): void {
@@ -49,6 +50,8 @@ export class Conversation {
   private sticky = true
   private resize = new ResizeObserver(() => this.scroll())
   private historyError?: HTMLElement
+  private earlier = element('p', 'msg-note', '仅显示最近一段对话，较早消息可从「…」导出文本')
+  get syncFailed(): boolean { return !!this.historyError }
   private generation = 0
   private lastSeq = -1
   private queued: SessionEvent[] | null = null
@@ -113,12 +116,20 @@ export class Conversation {
     this.queued ??= []
     this.update()
     try {
-      const page = await this.api.rpc('session.history', { sessionId, maxMessages: 40 })
+      const { events, clipped, cursor } = await readHistoryWindow(async beforeSeq => {
+        if (this.disposed || generation !== this.generation) throw new Error('会话已切换')
+        return this.api.rpc('session.history', { sessionId, maxMessages: 40, beforeSeq })
+      }, this.lastSeq)
       if (this.disposed || generation !== this.generation) return
-      this.replaying = true
-      for (const record of page.events ?? []) {
-        if (record.event) this.apply(record.event)
+      if (clipped) {
+        // 到达补页上限后只保留连续的一段，不能把旧画面与断线后的新消息直接拼接。
+        this.finish()
+        this.tool = undefined
+        this.messages.replaceChildren(this.earlier)
       }
+      this.replaying = true
+      for (const event of events) this.apply(event)
+      if (cursor !== undefined && Number.isSafeInteger(cursor)) this.lastSeq = Math.max(this.lastSeq, cursor)
       this.replaying = false
     } catch (error) {
       if (this.disposed || generation !== this.generation) return
@@ -126,7 +137,7 @@ export class Conversation {
       const retry = element('button', 'quiet', '重试')
       retry.onclick = () => void this.load()
       row.append(element('p', 'error', '加载历史失败，' + errorMessage(error)), retry)
-      this.messages.prepend(row)
+      this.messages.append(row)
     } finally {
       if (!this.disposed && generation === this.generation) {
         this.replaying = false
@@ -137,7 +148,8 @@ export class Conversation {
         for (let i = 0; i < buffered.length; i++) {
           if ((buffered[i].seq ?? Infinity) <= this.lastSeq) start = i + 1
         }
-        for (const event of buffered.slice(start)) this.apply(event)
+        // 失败时保留旧水位，重试从这里重读。不能让较新的实时事件越过尚未读到的历史。
+        if (!this.historyError) for (const event of buffered.slice(start)) this.apply(event)
         this.loading = false
         this.update()
         this.scroll()
@@ -146,13 +158,17 @@ export class Conversation {
   }
 
   receive(event: SessionEvent): void {
+    if (this.historyError) return
     if (this.queued) this.queued.push(event)
     else this.apply(event)
   }
 
   private append(row: HTMLElement): void {
     this.messages.append(row)
-    while (this.messages.childElementCount > 300) this.messages.firstElementChild?.remove()
+    if (this.messages.childElementCount > 300) {
+      if (!this.earlier.isConnected) this.messages.prepend(this.earlier)
+      if (this.messages.childElementCount > 301) this.earlier.nextElementSibling?.remove()
+    }
     $('chat-empty').hidden = true
     this.scroll()
   }

@@ -95,6 +95,7 @@ function fixture(dir) {
   const archived = new Set(['archive'])
   let broadcast
   let failPrompt = false
+  let failHistory = false
   let pendingCatalog
   let createCount = 0
   const client = {
@@ -109,8 +110,11 @@ function fixture(dir) {
         case 'workspace.archiveSession': archived.add(payload.sessionId); return {}
         case 'workspace.unarchiveSession': archived.delete(payload.sessionId); return {}
         case 'session.list': return { items }
-        case 'session.history':
-          return { events: payload.sessionId === 'chat' ? history.map(event => ({ event })) : [] }
+        case 'session.history': {
+          if (failHistory && payload.beforeSeq !== undefined) throw new Error('分页暂不可用')
+          const records = payload.sessionId === 'chat' ? history.filter(event => event.seq < (payload.beforeSeq ?? Infinity)) : []
+          return { events: records.slice(-payload.maxMessages).map(event => ({ event })), hasMore: records.length > payload.maxMessages }
+        }
         case 'session.create': return { sessionId: 'new-' + ++createCount }
         case 'session.selectModel': return { selected: { model: payload.model, provider: payload.provider } }
         case 'session.prompt':
@@ -142,6 +146,10 @@ function fixture(dir) {
       return () => { release(); pendingCatalog = undefined }
     },
     fail: enabled => { failPrompt = enabled },
+    failHistory: enabled => { failHistory = enabled },
+    addOffline(first, count) {
+      for (let seq = first; seq < first + count; seq++) history.push({ type: 'user/message', seq, data: userData('offline_' + seq) })
+    },
     last: method => calls.filter(c => c.method === method).at(-1)?.payload,
   }
 }
@@ -316,12 +324,36 @@ async function exercise(app, BrowserWindow, dir) {
     assert.equal(gateway.activeSse.size, 1, '网关仍连接，只有上游不可用')
     assert.equal(hub.pending.size, 0)
     assert.equal(await js("q('#wallpaper').hasAttribute('src')"), false)
+    test.addOffline(9, 83)
     test.status('running')
     await wait(connected + " && !q('#btn-chat-send').disabled && !q('.approval')")
+    const offline = () => js("Array.from(document.querySelectorAll('.msg-user'), row => row.textContent).filter(t => t.startsWith('offline_'))")
+    assert.deepEqual(await offline(), Array.from({ length: 83 }, (_, i) => 'offline_' + (i + 9)))
     await until('上游恢复后重读模型', () => test.calls.filter(c => c.method === 'models.catalog').length > catalogCalls)
     assert.equal(await js("q('#chat-input').value"), '断线草稿')
     assert.equal(test.calls.filter(c => c.method === 'session.prompt').length, sends)
     console.log('✓ 手机保持打开，上游断开时清空审批、停发，重连恢复模型与草稿且不重发')
+    test.status('stopped')
+    await wait("q('#view-main').dataset.link === 'upstream'")
+    test.addOffline(92, 42)
+    test.failHistory(true)
+    test.status('running')
+    await wait("!!q('#messages .empty button') && q('#btn-chat-send').disabled")
+    test.event('user/message', test.userData('offline_133'), 133)
+    test.failHistory(false)
+    await click('#messages .empty button')
+    await wait("!q('#btn-chat-send').disabled")
+    assert.deepEqual(await offline(), Array.from({ length: 125 }, (_, i) => 'offline_' + (i + 9)))
+    assert.equal(await js("q('#chat-input').value"), '断线草稿')
+    assert.equal(test.calls.filter(c => c.method === 'session.prompt').length, sends)
+    test.status('stopped')
+    await wait("q('#view-main').dataset.link === 'upstream'")
+    test.addOffline(134, 350)
+    test.status('running')
+    await wait("q('#messages').innerText.includes('较早消息') && !q('#btn-chat-send').disabled")
+    const recent = await offline()
+    assert.deepEqual(recent, Array.from({ length: 300 }, (_, i) => 'offline_' + (i + 184)))
+    console.log('✓ 手机断线跨 40 条补页、失败后重试无缺口、超出 300 条时明确提示范围')
     await click('#btn-more')
     await click('#btn-archive')
     await wait("!q('#sheet').open")

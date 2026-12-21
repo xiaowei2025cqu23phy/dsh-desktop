@@ -2,3 +2,4 @@
 export { blocksParts, renderMarkdown } from './util'
 export { groupKey, groupSessions, sessionTitle, parseAddress } from './sessions'
 export { EventDecoder } from './events'
+export { readHistoryWindow } from './history'
