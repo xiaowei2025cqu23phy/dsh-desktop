@@ -14,12 +14,13 @@ import type { HarnessManager } from './harness'
 import type { ServerRequest } from './client'
 import type { ConfigStore, UsageConfig } from './config'
 import type { NotificationKind } from './notifications'
+import { exportMarkdown, type SessionExport } from './session-export'
 import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parseCommand, parseTaskOptions, type QQCommand } from './qq-commands'
 import { isPathAllowed, isSameOrUnder, normPath, realpathOrNull } from './path-policy'
-import { approvalRisk, deliveredText, historyUserContent, evictOldest, fmtAgo, fmtDuration, isRecord, normUserId, promptTitleFrom, turnEndFailure, type HistoryEventLike } from './remote-util'
+import { approvalRisk, deliveredText, historyUserContent, evictOldest, fmtAgo, fmtDuration, isRecord, normUserId, turnEndFailure, type HistoryEventLike } from './remote-util'
 
 /** 单条回复长度上限(超长由通道分段)。 */
 export const MAX_REPLY_LENGTH = 1500
@@ -1412,26 +1413,8 @@ export class RemoteCommandProcessor {
   }
 
   /** 生成会话 markdown(PWA 下载与命令端共用)。 */
-  async exportSession(sessionId: string): Promise<{ markdown: string; count: number }> {
-    const client = this.harness.client()
-    const data = await client.rpc<{ events: HistoryEventLike[] }>(
-      'session.history', { sessionId, maxMessages: 200 }, 30000,
-    )
-    const lines: string[] = [`# 会话 ${sessionId}`]
-    let count = 0
-    for (const entry of data.events ?? []) {
-      const ev = entry.event
-      if (ev === undefined) continue
-      const content = ev.type === 'user/message' ? historyUserContent(ev.data) : ev.data?.message?.content
-      if (ev.type === 'user/message' && Array.isArray(content)) {
-        const text = content.map((b) => (b as { text?: string }).text ?? '').join('').trim()
-        if (text !== '') { lines.push(`\n## 👤 用户\n\n${text}`); count++ }
-      } else if (ev.type === 'assistant/message' && Array.isArray(content)) {
-        const text = content.map((b) => (b as { text?: string }).text ?? '').join('').trim()
-        if (text !== '') { lines.push(`\n## 🤖 AI\n\n${text}`); count++ }
-      }
-    }
-    return { markdown: lines.join('\n'), count }
+  async exportSession(sessionId: string): Promise<SessionExport> {
+    return exportMarkdown(this.harness.client(), sessionId)
   }
 
   private async cmdExport(owner: Pick<SessionOwner, 'channel' | 'userId'>, sessionId: string): Promise<string> {
@@ -1439,8 +1422,8 @@ export class RemoteCommandProcessor {
     const denied = this.assertOwnership(owner, sessionId)
     if (denied !== null) return denied
     try {
-      const { markdown, count } = await this.exportSession(sessionId)
-      if (count === 0) return '该会话没有可导出的文本消息。'
+      const { markdown, count, truncated } = await this.exportSession(sessionId)
+      if (count === 0) return truncated ? '导出不完整，未能取得文本消息，请重试。' : '该会话没有可导出的文本消息。'
       let path = '(未配置导出目录)'
       if (this.exportDir !== null) {
         const { mkdirSync, writeFileSync } = require('node:fs') as typeof import('node:fs')
@@ -1450,7 +1433,7 @@ export class RemoteCommandProcessor {
         writeFileSync(path, markdown, 'utf8')
       }
       const preview = markdown.split('\n').filter((l) => !l.startsWith('#') && l.trim() !== '').slice(0, 6).join('\n')
-      return `📄 已导出会话 ${sessionId}\n共 ${count} 条消息\n文件:${path}\n\n${preview.slice(0, 400)}`
+      return `📄 ${truncated ? '导出不完整' : '已导出会话'} ${sessionId}\n共 ${count} 条文本消息\n文件:${path}\n\n${preview.slice(0, 400)}`
     } catch (error) {
       return `导出失败:${error instanceof Error ? error.message : String(error)}`
     }
@@ -1467,60 +1450,6 @@ export class RemoteCommandProcessor {
       return '✅ 会话已恢复'
     } catch (error) {
       return `恢复失败:${error instanceof Error ? error.message : String(error)}`
-    }
-  }
-
-  // ---- 历史会话补名(旧版遗留的"新会话"批量命名) ----
-
-  /** 老会话批量补名:从未命名的历史会话按首条用户消息生成标题(一次最多 15 个)。 */
-  async backfillSessionTitles(): Promise<number> {
-    try {
-      const client = this.harness.client()
-      const [list, ws] = await Promise.all([
-        client.rpc<{ items: Array<{ sessionId: string; blank?: boolean; origin?: string; updatedAt?: number; title?: string | null; projections?: { values?: { title?: unknown } } | null }> }>('session.list', {}),
-        client.rpc<{ archivedSessionIds?: string[] }>('workspace.list', {}),
-      ])
-      const archived = new Set(ws.archivedSessionIds ?? [])
-      // 最老的无标题会话优先(它们最常出现在列表底部、最容易被误当新会话)。
-      const targets = (list.items ?? [])
-        .filter((s) => !s.blank && !(typeof s.origin === 'string' && s.origin !== '') && !archived.has(s.sessionId) && this.sessionTitleOf(s) === '')
-        .sort((a, b) => (a.updatedAt ?? 0) - (b.updatedAt ?? 0))
-        .slice(0, 15)
-      let renamed = 0
-      for (const item of targets) {
-        const title = await this.firstUserMessageTitle(item.sessionId)
-        if (title === '') continue
-        try {
-          await client.rpc('session.rename', { sessionId: item.sessionId, title }, 15000)
-          renamed += 1
-        } catch { /* 单个会话补名失败跳过 */ }
-      }
-      if (renamed > 0) console.log(`[remote-commands] 历史会话补名 ${renamed} 个`)
-      return renamed
-    } catch {
-      return 0
-    }
-  }
-
-  /** 取会话历史里第一条用户消息并提炼标题(去掉任务/对话模式的提示包装)。 */
-  private async firstUserMessageTitle(sessionId: string): Promise<string> {
-    try {
-      const client = this.harness.client()
-      const data = await client.rpc<{ events: HistoryEventLike[] }>(
-        'session.history', { sessionId, maxMessages: 8 }, 15000,
-      )
-      for (const entry of data.events ?? []) {
-        const ev = entry.event
-        if (ev === undefined || ev.type !== 'user/message') continue
-        const content = historyUserContent(ev.data)
-        if (!Array.isArray(content)) continue
-        const text = content.map((b) => (b as { text?: string }).text ?? '').join('').trim()
-        const title = promptTitleFrom(text)
-        if (title !== '') return title
-      }
-      return ''
-    } catch {
-      return ''
     }
   }
 

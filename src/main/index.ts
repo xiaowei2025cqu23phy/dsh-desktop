@@ -342,10 +342,6 @@ if (!gotLock) {
     await harness.start()
     // 恢复任务队列:上次运行中被退出中断的项标记失败,等待手动重试。
     commands.recoverQueue()
-    // 历史老会话补名:旧版本遗留的「新会话」按首条消息批量命名(限 15 个,避免拖慢启动)。
-    setTimeout(() => {
-      void commands.backfillSessionTitles().catch(() => {})
-    }, 8000)
 
     // 启动后延迟自动检查更新(设置面板可关闭);有新版本时托盘刷新提示 + 桌面通知。
     if (config.get().updater.autoCheck) {

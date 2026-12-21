@@ -139,10 +139,10 @@ export class Gateway {
     return data.roots.filter(r => r.isPreset).map(r => ({ path: r.path, title: r.name }))
   }
 
-  async export(sessionId: string): Promise<string> {
+  async export(sessionId: string): Promise<{ markdown: string; truncated: boolean }> {
     const data = await this.request('/api/action', { action: 'session.export', sessionId }, 125000)
     if (typeof data.markdown !== 'string') throw new Error('会话无法导出')
-    return data.markdown
+    return { markdown: data.markdown, truncated: data.truncated === true }
   }
 
   async respond(rpcId: string, value: object): Promise<void> {

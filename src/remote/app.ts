@@ -298,9 +298,9 @@ function init(api: Gateway, catalog: Catalog): void {
     const id = chat.session.sessionId
     download.disabled = true
     try {
-      const text = await api.export(id)
+      const { markdown, truncated } = await api.export(id)
       if (api.closed) return
-      const file = new Blob([text], { type: 'text/markdown;charset=utf-8' })
+      const file = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
       const link = element('a', '')
       link.href = URL.createObjectURL(file)
       link.download = id.replace(/[^\w.-]/g, '_') + '.md'
@@ -309,6 +309,7 @@ function init(api: Gateway, catalog: Catalog): void {
       link.remove()
       setTimeout(() => URL.revokeObjectURL(link.href), 30000)
       if (!$('more-panel').hidden) closeSheet()
+      if (truncated) toast('导出不完整，请查看文件开头的说明', true)
     } catch (error) {
       if (!api.closed) toast('导出失败，' + errorMessage(error), true)
     } finally { download.disabled = false }

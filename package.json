@@ -20,7 +20,7 @@
     "smoke": "node scripts/smoke.mjs",
     "test:settings": "node scripts/desktop-settings-e2e.mjs",
     "lint": "eslint .",
-    "test": "node scripts/qq-commands-test.mjs && node scripts/rpc-protocol-test.mjs && node scripts/desktop-settings-test.mjs && node scripts/config-test.mjs && node scripts/windows-test.mjs && node scripts/recovery-kit-test.mjs && node scripts/approval-flow-test.mjs && node scripts/task-queue-test.mjs && node scripts/db-test.mjs && node scripts/tls-cert-test.mjs && node scripts/budget-test.mjs && node scripts/path-policy-test.mjs && node scripts/gateway-stop-test.mjs && node scripts/pwa-shell-test.mjs && node scripts/markdown-test.mjs && node scripts/pack-sanity-test.mjs",
+    "test": "node scripts/qq-commands-test.mjs && node scripts/rpc-protocol-test.mjs && node scripts/desktop-settings-test.mjs && node scripts/config-test.mjs && node scripts/windows-test.mjs && node scripts/recovery-kit-test.mjs && node scripts/approval-flow-test.mjs && node scripts/session-export-test.mjs && node scripts/task-queue-test.mjs && node scripts/db-test.mjs && node scripts/tls-cert-test.mjs && node scripts/budget-test.mjs && node scripts/path-policy-test.mjs && node scripts/gateway-stop-test.mjs && node scripts/pwa-shell-test.mjs && node scripts/markdown-test.mjs && node scripts/pack-sanity-test.mjs",
     "pack": "npm run build && node scripts/prune-electron-dist.mjs && electron-builder --win nsis zip",
     "pack:portable": "npm run build && node scripts/prune-electron-dist.mjs && electron-builder --win portable",
     "pack:zip": "npm run build && node scripts/prune-electron-dist.mjs && electron-builder --win zip",

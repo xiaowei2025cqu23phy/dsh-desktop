@@ -142,7 +142,7 @@ This guide walks you through the desktop client end to end: installation, config
 | `定时 <时长> <任务>` | **定时任务**:一次性(`10分钟`/`5m`/`2小时`/`1天`)或每天(`每天9:00`) | `定时 10分钟 检查更新` |
 | `定时列表` / `取消定时 <编号>` | 查看 / 取消已排定时任务 | `取消定时 2` |
 | `目录 <路径>` / `文件 <路径>` | 浏览工作区目录 / 查看文本文件(白名单内) | `目录 D:/work`、`文件 D:/work/README.md` |
-| `导出 <会话id>` | 导出会话为 Markdown(保存在桌面端 `exports/` 目录) | `导出 session-xxxxxxxx` |
+| `导出 <会话id>` | 导出会话文本为 Markdown（保存在桌面端 `exports/` 目录，未读全时消息和文件开头均有提示） | `导出 session-xxxxxxxx` |
 | `用量` | 今日用量统计(会话数/回合数/Token/**费用估算**,按模型分组) | `用量` |
 | `角色 <设定>` | **角色扮演**:对话模式叠加角色设定(仅纯对话生效);`角色 无` 清除 | `角色 你是温柔的英语老师` |
 | *(私聊发图片)* | **图片理解**:对话模式下直接发图片,agent 看图分析 | 发截图 → `看看这张图有什么问题` |
@@ -174,7 +174,7 @@ Send `help` in a private chat to see the commands and examples.
 | `定时 <duration> <task>` | **Scheduled tasks**: once (`10分钟`/`5m`/`2小时`/`1天`) or daily (`每天9:00`) | `定时 10分钟 检查更新` |
 | `定时列表` / `取消定时 <index>` | List / cancel scheduled tasks | `取消定时 2` |
 | `目录 <path>` / `文件 <path>` | Browse workspace dirs / view text files (allowlisted) | `目录 D:/work`、`文件 D:/work/README.md` |
-| `导出 <sessionId>` | Export a session to Markdown (saved under the desktop `exports/` dir) | `导出 session-xxxxxxxx` |
+| `导出 <sessionId>` | Export chat text as Markdown under `exports/`. Both the reply and file flag partial exports. | `导出 session-xxxxxxxx` |
 | `用量` | Today's usage stats (sessions/turns/tokens) | `用量` |
 | `角色 <setting>` | **Role-play**: set a character for chat mode (pure chat only); `角色 无` clears it | `角色 你是温柔的英语老师` |
 | *(send an image in DM)* | **Image understanding**: in chat mode, send an image and the agent analyzes it | send a screenshot → `看看这张图有什么问题` |

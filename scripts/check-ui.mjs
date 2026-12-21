@@ -128,7 +128,7 @@ function fixture(dir) {
   }
   const harness = Object.assign(new EventEmitter(), { client: () => client, status: () => ({ state: 'running' }) })
   const hub = new EventHub(harness, config)
-  const gateway = new RemoteGateway(config, harness, hub, { exportSession: async () => ({ markdown: '# 设计手记' }) })
+  const gateway = new RemoteGateway(config, harness, hub, { exportSession: async () => ({ markdown: '# 设计手记\n\n> 导出不完整', truncated: true }) })
   function emit(method, data, rpcId = String(randomUUID())) {
     broadcast({ type: 'server-request', method, payload: { sessionId: 'chat', ...data }, rpcId })
   }
@@ -230,6 +230,7 @@ async function exercise(app, BrowserWindow, dir) {
     await click('#btn-more')
     await click('#btn-chat-export')
     await until('导出会话', () => downloads.includes('chat.md'))
+    await wait("q('#toast-host').textContent.includes('导出不完整')")
     await wait("!q('#sheet').open")
     console.log('✓ 草稿分离、切换模型与 Markdown 导出')
     test.fail(true)

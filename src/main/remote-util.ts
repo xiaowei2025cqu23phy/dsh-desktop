@@ -32,27 +32,8 @@ export function fmtAgo(ts: number): string {
   return `${Math.floor(delta / 86_400_000)} 天前`
 }
 
-/**
- * 从模型提示文本提炼会话标题:先取 [消息] 之后、去掉 [系统注记] 包装,
- * 再剥离 [xxx] 类型的声明行,取首个正文段(历史会话补名用)。
- */
-export function promptTitleFrom(text: string): string {
-  let t = text
-  const messageIdx = t.lastIndexOf('[消息]')
-  if (messageIdx >= 0) t = t.slice(messageIdx + '[消息]'.length)
-  const noteIdx = t.indexOf('[系统注记]')
-  if (noteIdx >= 0) t = t.slice(0, noteIdx)
-  t = t
-    .split('\n')
-    .filter((line) => !/^\s*\[[^\]]+\]\s*$/.test(line.trim()))
-    .join('\n')
-    .replace(/\s+/g, ' ')
-    .trim()
-  return t.slice(0, 24)
-}
-
 export interface HistoryEventLike {
-  event?: { type?: string; data?: { content?: unknown; source?: unknown; message?: { content?: unknown }; chunk?: unknown } }
+  event?: { seq?: number; type?: string; data?: { content?: unknown; source?: unknown; message?: { content?: unknown }; chunk?: unknown } }
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

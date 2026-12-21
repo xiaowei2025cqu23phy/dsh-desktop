@@ -240,6 +240,7 @@ try {
   assert.equal(activities.get('activity-live-' + sessionId)?.status, 'completed')
   const exported = await commands.exportSession(sessionId)
   assert.equal(exported.count, 2)
+  assert.equal(exported.truncated, false)
   assert.ok(exported.markdown.includes('hello contract'))
   console.log('✓ 会话选模、prompt、实时文本块、完整消息、用量、活动状态和导出')
 
@@ -260,6 +261,7 @@ try {
   const mobileExport = await (await post('/action', { action: 'session.export', sessionId })).json()
   assert.ok(mobileExport.ok)
   assert.equal(mobileExport.markdown, exported.markdown)
+  assert.equal(mobileExport.truncated, false)
   for (const method of ['settings.describe', 'credentials.set', '$events.result']) {
     assert.equal((await post('/rpc', { method, payload: {} })).status, 403)
   }
