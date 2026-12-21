@@ -1,5 +1,6 @@
 /** 只用伪造的最小安装树验证拒绝分支，不依赖网络、真实恢复包或用户目录。 */
 import assert from 'node:assert/strict'
+import { createPackage } from '@electron/asar'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -51,7 +52,18 @@ try {
     { windowsHide: true, encoding: 'utf8' })
   assert.notEqual(missing.status, 0)
   assert.match(missing.stderr, /当次打包产物缺失/)
-  console.log('✓ 封存检查拒绝版本漂移、缺失的原生依赖、个人文件、损坏材料及缺失的当次产物')
+  // 提供可读归档和完整的目录结构，但让二维码模块返回错误内容。
+  const unpacked = 'resources/app.asar.unpacked/node_modules/'
+  save(unpacked + '@tencent-connect/qqbot-nodejs/dist/index.js', 'exports.QQBot = class {}')
+  save(unpacked + 'ws/index.js', 'module.exports = {}')
+  save(unpacked + 'qrcode/index.js', '')
+  save('fake/node_modules/qrcode/index.js', 'exports.toDataURL = async () => "not a PNG"')
+  await createPackage(join(dir, 'fake'), join(dir, 'resources/app.asar'))
+  const broken = spawnSync(process.execPath, [join(import.meta.dirname, 'pack-sanity-test.mjs'), '--unpacked', dir],
+    { windowsHide: true, encoding: 'utf8', timeout: 20000 })
+  assert.notEqual(broken.status, 0)
+  assert.match(broken.stdout, /✗ .*二维码生成/)
+  console.log('✓ 封存检查拒绝版本漂移、缺少原生依赖、个人文件、损坏材料、缺失产物和无法生成二维码的包')
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }
