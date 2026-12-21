@@ -386,20 +386,22 @@ export function managedCommand(template: string): string {
     throw new Error('启动命令包含换行、空字符或未闭合的引号')
   }
   const parts = splitCommand(template.trim())
+  // 先检验原始程序名。剥离受托管的选项后，绝不能把参数提升为可执行文件。
+  if (!parts[0]?.trim()) throw new Error('启动命令为空')
+  if (parts[0].trimStart().startsWith('-')) throw new Error('启动命令缺少可执行文件')
   const result: string[] = []
   for (let i = 0; i < parts.length; i++) {
     const arg = parts[i]
-    if (arg === '--port') {
-      if (/^(?:\d+|\{port\})$/.test(parts[i + 1])) i++
+    if (arg === '--port' || arg.startsWith('--port=')) {
+      const port = arg === '--port' ? parts[++i] : arg.slice('--port='.length)
+      if (!/^(?:\d+|\{port\})$/.test(port)) throw new Error('启动命令中的 --port 需要数字或 {port}')
       continue
     }
-    if (/^--port=/.test(arg) || arg === '--open' || arg === '--no-open') continue
+    if (arg === '--open' || arg === '--no-open') continue
     result.push(/^@deepseek-ai\/dsh(?:@.*)?$/.test(arg)
       ? `@deepseek-ai/dsh@${HARNESS_VERSION}`
       : arg)
   }
-  if (!result[0]?.trim()) throw new Error('启动命令为空')
-  if (result[0].startsWith('-')) throw new Error('启动命令缺少可执行文件')
   return [...result, '--port', '0', '--no-open'].map(quote).join(' ')
 }
 

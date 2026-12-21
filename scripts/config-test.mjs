@@ -33,8 +33,10 @@ try {
   const saveHarness = patch => handlers.get('harness:setConfig')(null, patch)
   saveHarness({ command: 'node "local cli.js" web' })
   const good = store.get().harness.command
-  for (const command of [invalid, '"" --port 0', '  ', '"broken', '--bad-option']) {
-    assert.throws(() => saveHarness({ command }), /启动命令/)
+  for (const command of [invalid, '"" --port 0', '  ', '"broken', '--bad-option',
+    '--port mistaken-name --no-open', '--open mistaken-name', '--port=80 mistaken-name',
+    'dsh web --port', 'dsh web --port typo', 'dsh web --port=typo']) {
+    assert.throws(() => saveHarness({ command }), /启动命令/, command)
     assert.equal(store.get().harness.command, good)
     assert.equal(json(file).harness.command, good)
   }
@@ -134,6 +136,11 @@ try {
   assert.equal(store.get().harness.repairCommand, undefined)
   reopen()
   assert.equal(store.get().harness.autoStart, true)
+  write(backup, { harness: { command: '--open mistaken-name' } })
+  write(file, { harness: { command: '--port mistaken-name --no-open', autoStart: true } })
+  reopen()
+  assert.equal(store.get().harness.repairCommand, '--port mistaken-name --no-open')
+  assert.equal(store.get().harness.autoStart, false)
   write(file, { remote: null })
   write(backup, { harness: { command: invalid } })
   reopen()
