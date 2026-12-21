@@ -50,6 +50,10 @@ let modelsRetryAt = 0
 let drawerReturnFocus: HTMLElement | null = null
 let settingsRequest = 0
 let webviewWallpaperKey: string | null = null
+let wallpaperRevision = 0
+let maskRevision = 0
+let maskTimer: ReturnType<typeof setTimeout> | null = null
+let savedMask = 0.55
 let webviewReloadTimer: ReturnType<typeof setTimeout> | null = null
 let webviewFailStreak = 0
 
@@ -72,17 +76,43 @@ function harnessView(): WebviewElement {
   return document.getElementById('harness-view') as unknown as WebviewElement
 }
 
+function previewMask(mask: number): void {
+  document.body.style.setProperty('--wallpaper-mask', String(mask))
+  if (!viewInstance || !document.body.classList.contains('has-wallpaper')) return
+  try {
+    void harnessView().send('desktop-wallpaper:mask', mask).catch(() => {})
+  } catch { /* dom-ready 后补发 */ }
+}
+
+async function commitMask(): Promise<void> {
+  if (maskTimer === null) return
+  clearTimeout(maskTimer)
+  maskTimer = null
+  const revision = maskRevision
+  try {
+    const config = await API.appearance.setMask(input('wall-mask').valueAsNumber)
+    savedMask = config.mask
+  } catch {
+    if (revision !== maskRevision) return
+    input('wall-mask').value = String(savedMask)
+    previewMask(savedMask)
+    toast('壁纸遮罩未保存，已恢复上次设置。', 'error')
+  }
+}
+
 /** 把主窗口壁纸注入内嵌 harness Web UI 背景,让对话页也透出壁纸。 */
-async function syncWebviewWallpaper(maskOverride?: number): Promise<void> {
+async function syncWebviewWallpaper(): Promise<void> {
+  const revision = ++wallpaperRevision
   const view = harnessView()
   const remove = async (): Promise<void> => {
-    if (webviewWallpaperKey !== null) {
+    if (revision === wallpaperRevision && webviewWallpaperKey !== null) {
+      const previous = webviewWallpaperKey
+      webviewWallpaperKey = null
       try {
-        await view.removeInsertedCSS(webviewWallpaperKey)
+        await view.removeInsertedCSS(previous)
       } catch {
         /* 页面可能已重建,忽略。 */
       }
-      webviewWallpaperKey = null
     }
   }
   try {
@@ -95,15 +125,7 @@ async function syncWebviewWallpaper(maskOverride?: number): Promise<void> {
       await remove()
       return
     }
-    // 遮罩强度跟随设置(此前硬编码 0.55,导致对话页壁纸明显比顶栏暗)。
-    let mask = maskOverride
-    if (mask === undefined) {
-      try {
-        mask = (await API.appearance.getConfig()).mask
-      } catch {
-        mask = 0.3
-      }
-    }
+    if (revision !== wallpaperRevision) return
     // 注入前用 canvas 压缩到最长边 1600 的 JPEG:插页样式表里的 data URL 过大
     // 会被 Chromium 丢弃(仅 CSS 变量/样式存在该限制,img.src 没有)。
     const compressed = await compressImageDataUrl(dataUrl, 1600, 0.82)
@@ -112,15 +134,23 @@ async function syncWebviewWallpaper(maskOverride?: number): Promise<void> {
       return
     }
     await remove()
+    if (revision !== wallpaperRevision) return
     // fork 构建的 CSS Modules 类名带 hash 后缀,必须用子串选择器;暗化蒙版
     // 保证壁纸全亮时正文仍可读(与主窗口 mask 同值)。
     const css = `html { background-image: url("${compressed}") !important; background-size: cover !important; ` +
       `background-position: ${position.x * 100}% ${position.y * 100}% !important; ` +
       `background-repeat: no-repeat !important; } ` +
-      `html::before { content: ''; position: fixed; inset: 0; background: rgba(4, 6, 11, ${mask}); z-index: 0; pointer-events: none; } ` +
+      `html::before { content: ''; position: fixed; inset: 0; background: rgba(4, 6, 11, var(--dsh-wallpaper-mask, 0.55)); z-index: 0; pointer-events: none; } ` +
       // 限制在正文内，避免给挂在 body 下的官方设置对话框和浮层强制去底色。
       `#root, html, body, #root :is([class*="_frame"], [class*="_root"], [class*="_sidebarCol"], [class*="_panel"], [class*="_area"], [class*="_body"]) { background-color: transparent !important; }`
-    webviewWallpaperKey = await view.insertCSS(css)
+    const key = await view.insertCSS(css)
+    if (revision !== wallpaperRevision) {
+      await view.removeInsertedCSS(key).catch(() => {})
+      return
+    }
+    webviewWallpaperKey = key
+    // 图片压缩和页面加载期间也可能拖动过滑杆，始终补发最新预览。
+    previewMask(Number(document.body.style.getPropertyValue('--wallpaper-mask') || savedMask))
   } catch (error) {
     console.error('[wallpaper] 内嵌页面注入失败:', error)
   }
@@ -583,6 +613,11 @@ async function applyWindowWallpaper(config: AppearanceConfigView): Promise<void>
   const body = document.body
   const bg = document.getElementById('wallpaper-bg') as HTMLImageElement | null
   const windowSpec = config.window
+  if (maskTimer === null) {
+    savedMask = config.mask
+    input('wall-mask').value = String(savedMask)
+    previewMask(savedMask)
+  }
   if (windowSpec.path !== null) {
     // data URL 通道:大图经 img.src 承载(chromium 会丢弃 CSS 变量/内联样式中
     // 超过 ~800KB 的 data URL,这里是此前主窗口壁纸黑底的原因)。
@@ -599,7 +634,6 @@ async function applyWindowWallpaper(config: AppearanceConfigView): Promise<void>
     } catch {
       body.style.setProperty('--wallpaper-position', `${windowSpec.position.x * 100}% ${windowSpec.position.y * 100}%`)
     }
-    body.style.setProperty('--wallpaper-mask', String(config.mask))
     body.classList.add('has-wallpaper')
     $id('wall-window-name').textContent = windowSpec.path.split(/[\\/]/).pop() ?? ''
   } else {
@@ -611,8 +645,7 @@ async function applyWindowWallpaper(config: AppearanceConfigView): Promise<void>
   $id('wall-phone-name').textContent = config.phone.path === null ? '默认深色' : (config.phone.path.split(/[\\/]/).pop() ?? '')
   $id('wall-screensaver-name').textContent =
     config.screensaver.path === null ? '默认深色' : (config.screensaver.path.split(/[\\/]/).pop() ?? '')
-  input('wall-mask').value = String(config.mask)
-  void syncWebviewWallpaper(config.mask)
+  void syncWebviewWallpaper()
 }
 
 async function loadAppearance(): Promise<void> {
@@ -1906,14 +1939,14 @@ function bindAppearance(): void {
   $id('btn-wall-screensaver').addEventListener('click', () => void pickWallpaper('screensaver'))
   $id('btn-wall-screensaver-clear').addEventListener('click', () => void clearWallpaper('screensaver'))
   bindWallpaperEditor()
-  let maskTimer: ReturnType<typeof setTimeout> | null = null
-  input('wall-mask').addEventListener('input', () => {
-    document.body.style.setProperty('--wallpaper-mask', input('wall-mask').value)
+  const slider = input('wall-mask')
+  slider.addEventListener('input', () => {
+    maskRevision++
+    previewMask(slider.valueAsNumber)
     if (maskTimer !== null) clearTimeout(maskTimer)
-    maskTimer = setTimeout(() => {
-      void API.appearance.setMask(Number(input('wall-mask').value)).catch(() => { /* 忽略 */ })
-    }, 400)
+    maskTimer = setTimeout(() => void commitMask(), 400)
   })
+  slider.addEventListener('change', () => void commitMask())
 }
 
 function bindScreensaver(): void {

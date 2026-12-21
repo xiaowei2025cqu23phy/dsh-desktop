@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
 const page = globalThis as typeof globalThis & {
   location: { origin: string }
+  document: { documentElement?: { style: { setProperty(name: string, value: string): void } } }
   navigator: { userActivation?: { isActive: boolean } }
 }
 
@@ -12,6 +13,11 @@ function requireClick(): void {
 
 // 每次调用还要由主进程核验来源、主帧和当前托管服务端口。
 if (process.isMainFrame && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(page.location.origin)) {
+  // 仅接收外壳传来的数值，拖动时不重载图片，也不向网页增加桥接 API。
+  ipcRenderer.on('desktop-wallpaper:mask', (_event: IpcRendererEvent, value: unknown) => {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 0.9) return
+    page.document.documentElement?.style.setProperty('--dsh-wallpaper-mask', String(value))
+  })
   // 即使 bundle 启动失败或尚未注册，也立即应答，外壳无需等待导航超时。
   type Navigate = (target: 'desktop' | 'models') => boolean
   let navigate: Navigate | undefined

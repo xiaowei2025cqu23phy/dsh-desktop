@@ -30,6 +30,7 @@ function runIsolated() {
     writeFileSync(join(data, 'config.json'), JSON.stringify({
       harness: { command, cwd, dshHome: home, autoStart: true, restartOnCrash: false },
       remote: { enabled: false }, updater: { autoCheck: false },
+      appearance: { window: { path: join(root, 'assets/icon.png') }, mask: 0.55 },
     }))
     const env = { ...process.env }
     for (const key of Object.keys(env)) {
@@ -219,6 +220,32 @@ async function exercise(app, dir) {
         console.log('✓ 错误命令未写入、未重启服务，面板显示未保存')
       }
       if (panel === 'wallpaper') {
+        const changeMask = value => desktop(`(() => {
+          const slider = document.getElementById('wall-mask')
+          slider.value = String(${value})
+          slider.dispatchEvent(new Event('input'))
+        })()`)
+        const matchesMask = async expected => {
+          const outer = await desktop("Number(document.body.style.getPropertyValue('--wallpaper-mask'))")
+          const inner = await web("getComputedStyle(document.documentElement, '::before').backgroundColor")
+          const alpha = Number(/, ([\d.]+)\)$/.exec(inner)?.[1])
+          return outer === expected && Math.abs(alpha - expected) < 0.01
+        }
+        await until('内嵌页初始遮罩', () => matchesMask(0.55))
+        await changeMask(0.75)
+        await changeMask(0.25)
+        await until('拖动遮罩时内外同步', () => matchesMask(0.25), 3500)
+        await until('保存遮罩', async () => (await desktop('window.dshDesktop.appearance.getConfig()')).mask === 0.25)
+        const blocked = join(app.getPath('userData'), 'config.json.tmp')
+        mkdirSync(blocked)
+        try {
+          await changeMask(0.8)
+          await until('遮罩失败提示', () => desktop("document.body.innerText.includes('遮罩未保存')"))
+          await until('遮罩回滚到上次保存值', () => matchesMask(0.25))
+          assert.equal(await desktop("document.getElementById('wall-mask').value"), '0.25')
+          assert.equal(JSON.parse(readFileSync(join(app.getPath('userData'), 'config.json'), 'utf8')).appearance.mask, 0.25)
+        } finally { rmdirSync(blocked) }
+        console.log('✓ 主窗口和内嵌页拖动遮罩同步，失败时共同回滚')
         await click('pet-enabled')
         assert.ok(await desktop('!document.getElementById("pet-canvas").classList.contains("hidden")'))
         await click('pet-enabled')
