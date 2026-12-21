@@ -59,6 +59,7 @@ async function until(label, test, timeout = 20000) {
 
 async function exercise(app, dir) {
   assert.ok(dir && process.env.DSH_HOME === join(dir, 'home') && !app.isPackaged)
+  const { dialog } = require('electron')
   app.setPath('appData', dir)
   app.setPath('sessionData', join(dir, 'DeepSeek Harness Desktop-dev'))
   app.disableHardwareAcceleration()
@@ -159,13 +160,22 @@ async function exercise(app, dir) {
         assert.equal(await visible('btn-export-logs'), true)
         assert.equal(await visible('btn-restart'), true)
         await click('btn-refresh-logs')
+        const original = await desktop('window.dshDesktop.harness.getConfig()')
+        await desktop(`(() => {
+          const input = document.getElementById('cfg-command')
+          input.value = '--port 0 --no-open'
+          input.dispatchEvent(new Event('change'))
+        })()`)
+        await until('命令错误明确标记为未保存', () => desktop("document.getElementById('cfg-status').textContent.includes('未保存')"))
+        assert.deepEqual(await desktop('window.dshDesktop.harness.getConfig()'), original)
+        assert.equal(JSON.parse(readFileSync(join(app.getPath('userData'), 'config.json'), 'utf8')).harness.command, original.command)
+        console.log('✓ 错误命令未写入、未重启服务，面板显示未保存')
       }
       if (panel === 'wallpaper') {
         await click('pet-enabled')
         assert.ok(await desktop('!document.getElementById("pet-canvas").classList.contains("hidden")'))
         await click('pet-enabled')
         // 仅在临时 Electron 进程用项目图标代替文件选择对话框，真实编辑器不写入壁纸。
-        const { dialog } = require('electron')
         const original = dialog.showOpenDialog
         try {
           dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [join(root, 'assets/icon.png')] })
@@ -196,7 +206,7 @@ async function exercise(app, dir) {
     // 只在临时 userData 里占用原子保存的临时路径，验证失败不会被当成成功。
     const blocked = join(app.getPath('userData'), 'config.json.tmp')
     const toggle = `${section}.querySelector('[role="switch"]')`
-    console.log('验证写入失败回滚，接下来的两次临时目录 EISDIR 错误符合预期')
+    console.log('验证写入失败回滚，接下来的三次临时目录 EISDIR 错误符合预期')
     mkdirSync(blocked)
     try {
       await web(toggle + '.click()')
@@ -207,6 +217,18 @@ async function exercise(app, dir) {
       await click('ss-enabled')
       await until('保存失败后回滚', () => desktop(`document.querySelector('.toast-error') && document.getElementById('ss-enabled').checked === ${before.screensaver}`))
       assert.deepEqual(await web('window.dshDesktopSettings.read()'), before)
+      await click('btn-drawer-close')
+      const originalOpen = dialog.showOpenDialog
+      try {
+        const preferences = join(dir, 'preferences.json')
+        writeFileSync(preferences, JSON.stringify({ notifications: { enabled: !before.notifications } }))
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [preferences] })
+        await web(`${section}.querySelectorAll('.dds-open')[9].click()`)
+        await until('本地备份面板', () => visible('btn-config-import'))
+        await click('btn-config-import')
+        await until('导入失败提示', () => desktop("document.getElementById('config-status').textContent.includes('失败')"))
+        assert.deepEqual(await web('window.dshDesktopSettings.read()'), before)
+      } finally { dialog.showOpenDialog = originalOpen }
     } finally { rmdirSync(blocked) }
     await click('btn-drawer-close')
     console.log('✓ 写入失败提示与回滚、Shift 备用入口、遮罩和 Esc 逐层返回')

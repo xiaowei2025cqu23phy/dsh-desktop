@@ -98,16 +98,13 @@ export class RemoteGateway {
   }
 
   getConfig(): RemoteConfig {
-    const config = this.config.get().remote
+    let config = this.config.get().remote
     if (config.expiresAt !== null && Date.now() >= config.expiresAt) {
-      config.enabled = false
-      config.expiresAt = null
-      this.config.update('remote', { enabled: false, expiresAt: null })
       this.stop()
+      config = this.config.update('remote', { enabled: false, expiresAt: null })
     }
-    if (config.token === '') {
-      config.token = randomBytes(16).toString('hex')
-      this.config.update('remote', { token: config.token })
+    if (config.token === '' && config.enabled) {
+      config = this.config.update('remote', { token: randomBytes(16).toString('hex') })
     }
     return config
   }
@@ -694,10 +691,10 @@ export class RemoteGateway {
     const known = remote.approvedDevices.find((device) => device.id === deviceId)
     if (known !== undefined) {
       if (Date.now() - known.lastSeenAt < 60_000 && known.label === label && known.address === address) return
-      known.lastSeenAt = Date.now()
-      known.label = label
-      known.address = address
-      this.config.update('remote', { approvedDevices: remote.approvedDevices })
+      this.config.update('remote', {
+        approvedDevices: remote.approvedDevices.map(device =>
+          device.id === deviceId ? { ...device, lastSeenAt: Date.now(), label, address } : device),
+      })
       return
     }
     // approvedAt 是配置里的历史字段名,含义为设备首次登记时间。

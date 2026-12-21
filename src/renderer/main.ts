@@ -31,6 +31,7 @@ const API = window.dshDesktop
 
 interface HarnessConfigView {
   command: string
+  repairCommand?: string
   autoStart: boolean
   restartOnCrash: boolean
   stopOnQuit: boolean
@@ -426,7 +427,9 @@ function closeDrawer(): void {
 async function loadHarnessConfig(): Promise<void> {
   try {
     const config = await API.harness.getConfig() as HarnessConfigView
-    input('cfg-command').value = config.command
+    input('cfg-command').value = config.repairCommand ?? config.command
+    input('cfg-autostart').checked = config.autoStart
+    $id('cfg-status').textContent = config.repairCommand === undefined ? '' : '启动命令无效，已暂停自动启动。请修复或选择官方模板。'
     input('cfg-dshhome').value = config.dshHome ?? ''
     input('cfg-cwd').value = config.cwd ?? ''
   } catch (error) {
@@ -452,17 +455,24 @@ function initCommandTemplate(selectId: string, inputId: string): void {
   commandInput.addEventListener('input', () => { if (templateSelect.value !== '') templateSelect.value = '' })
 }
 
+let harnessSaveId = 0
 async function saveHarnessConfig(): Promise<void> {
+  const id = ++harnessSaveId
+  const status = $id('cfg-status')
+  status.textContent = '正在保存…'
   try {
     const patch = {
       command: input('cfg-command').value.trim(),
+      autoStart: input('cfg-autostart').checked,
       dshHome: input('cfg-dshhome').value.trim() || null,
       cwd: input('cfg-cwd').value.trim() || null,
     }
     await API.harness.setConfig(patch)
-    toast('服务配置已保存', 'ok')
+    if (id === harnessSaveId) status.textContent = '服务配置已保存'
   } catch (error) {
-    toast(`保存失败:${String(error)}`, 'error')
+    if (id !== harnessSaveId) return
+    status.textContent = '未保存，仍使用上次配置。' + String(error)
+    toast('服务配置未保存，请检查启动命令和数据目录。', 'error')
   }
 }
 
@@ -1483,8 +1493,12 @@ function bindQQTarget(): void {
   $id('btn-qq-target-pick').addEventListener('click', async () => {
     const path = await pickDirectoryInto('qq-target')
     if (path !== null) {
-      await API.qq.setConfig({ defaultTarget: path })
-      toast(`默认工作区已设为:${path}`, 'ok')
+      try {
+        await API.qq.setConfig({ defaultTarget: path })
+        toast(`默认工作区已设为:${path}`, 'ok')
+      } catch (error) {
+        toast('QQ 默认工作区未保存。' + String(error), 'error')
+      }
     }
   })
 }
@@ -1716,18 +1730,29 @@ function bindNotifications(): void {
 }
 
 function bindMaintenance(): void {
-  $id('btn-config-backup').addEventListener('click', async () => {
-    const path = await API.config.backup()
-    $id('config-status').textContent = `已备份:${path}`
-  })
-  $id('btn-config-export').addEventListener('click', async () => {
+  const operation = (button: string, run: () => Promise<string>): void => {
+    $id(button).addEventListener('click', async () => {
+      const status = $id('config-status')
+      status.textContent = '正在处理…'
+      try {
+        status.textContent = await run()
+      } catch (error) {
+        status.textContent = '操作失败，未完成。' + String(error)
+      }
+    })
+  }
+  operation('btn-config-backup', async () => '已备份到 ' + await API.config.backup())
+  operation('btn-config-export', async () => {
     const path = await API.config.exportSafe()
-    $id('config-status').textContent = path === null ? '已取消导出' : `已导出脱敏配置:${path}`
+    return path === null ? '已取消导出' : '已导出偏好到 ' + path
   })
-  $id('btn-config-import').addEventListener('click', async () => {
-    const result = await API.config.importSafe()
-    $id('config-status').textContent = result === null ? '已取消导入' : '配置已导入,部分设置将在重启后生效'
-  })
+  const restore = async (mode: 'portable' | 'local'): Promise<string> => {
+    if (await API.config.importSafe(mode) === null) return '已取消导入'
+    await Promise.all([loadHarnessConfig(), loadAppearance(), loadScreensaverConfig(), loadNotificationConfig(), loadUpdateInfo(), loadUsageConfig()])
+    return '已导入，部分设置将在重启后生效。'
+  }
+  operation('btn-config-import', () => restore('portable'))
+  operation('btn-config-restore', () => restore('local'))
   $id('btn-diagnostics').addEventListener('click', async () => {
     const report = await API.diagnostics.collect()
     $id('diagnostics-report').textContent = JSON.stringify(report, null, 2)
@@ -1740,8 +1765,12 @@ function bindMaintenance(): void {
 
 function bindBotPrompt(): void {
   $id('bot-chat-prompt').addEventListener('change', async () => {
-    await API.bot.setConfig({ chatPrompt: ($id('bot-chat-prompt') as HTMLTextAreaElement).value.trim() })
-    toast('对话模式提示词已保存', 'ok')
+    try {
+      await API.bot.setConfig({ chatPrompt: ($id('bot-chat-prompt') as HTMLTextAreaElement).value.trim() })
+      toast('对话模式提示词已保存', 'ok')
+    } catch (error) {
+      toast('对话模式提示词未保存。' + String(error), 'error')
+    }
   })
   // 机器人指令集(桌面端可查看)
   $id('btn-bot-help').addEventListener('click', async () => {
@@ -1957,7 +1986,11 @@ function bindScreensaver(): void {
 }
 
 function bindHarnessConfig(): void {
-  for (const id of ['cfg-command', 'cfg-dshhome', 'cfg-cwd']) {
+  for (const id of ['cfg-command', 'cfg-dshhome', 'cfg-cwd', 'cfg-autostart']) {
+    input(id).addEventListener('input', () => {
+      harnessSaveId++
+      $id('cfg-status').textContent = '有未保存的修改'
+    })
     input(id).addEventListener('change', () => void saveHarnessConfig())
   }
 

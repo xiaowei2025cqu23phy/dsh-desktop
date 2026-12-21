@@ -162,17 +162,32 @@ export function registerIpc(deps: IpcDeps): void {
   })
   ipcMain.handle('config:backup', () => deps.config.backup())
   ipcMain.handle('config:exportSafe', async () => {
-    const result = await dialog.showSaveDialog({ title: '导出脱敏配置', defaultPath: 'dsh-config-safe.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
+    const result = await dialog.showSaveDialog({ title: '导出可分享偏好', defaultPath: 'dsh-preferences.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
     if (result.canceled || result.filePath === undefined) return null
     deps.config.exportSafe(result.filePath)
     return result.filePath
   })
-  ipcMain.handle('config:importSafe', async () => {
-    const result = await dialog.showOpenDialog({ title: '导入脱敏配置', properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] })
-    if (result.canceled || result.filePaths[0] === undefined) return null
-    const imported = deps.config.importSafe(result.filePaths[0])
+  ipcMain.handle('config:importSafe', async (_event, mode?: string) => {
+    const local = mode === 'local'
+    const result = await dialog.showOpenDialog({
+      title: local ? '恢复可信的本机备份' : '导入可分享偏好',
+      defaultPath: local ? app.getPath('userData') : undefined,
+      properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }],
+    })
+    const source = result.filePaths[0]
+    if (result.canceled || !source) return null
+    if (local) {
+      const choice = await dialog.showMessageBox({
+        type: 'warning', buttons: ['取消', '信任并恢复'], defaultId: 0, cancelId: 0,
+        message: '只恢复自己在本机创建的备份。',
+        detail: `${source}\n可能执行其中的启动命令和定时任务，并恢复路径和会话映射。保留当前凭据、访问授权和系统屏保备份。`,
+      })
+      if (choice.response !== 1) return null
+    }
+    const imported = deps.config.importSafe(source, local ? 'local' : 'portable')
+    if (local) deps.harness.updateConfig(imported.harness)
     deps.commands?.invalidateUsageReport()
-    return imported
+    return true
   })
   // ---- 机器人指令集(桌面端可查看) ----
   ipcMain.handle('bot:help', () => deps.commands?.fullHelp() ?? '(指令集不可用)')

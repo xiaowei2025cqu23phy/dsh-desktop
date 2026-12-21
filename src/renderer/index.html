@@ -88,13 +88,17 @@
 
       <section class="panel" data-drawer-group="general" data-desktop-panel="backup">
         <h3>配置备份与恢复</h3>
-        <p class="hint">导出的配置会自动移除远程令牌、QQ 密钥和 Telegram Token。</p>
+        <p class="hint">本机备份含路径、命令和任务等私人信息，请勿分享。恢复时保留当前凭据、访问授权和系统屏保备份。</p>
         <div class="field-row">
           <button id="btn-config-backup" class="btn">备份到应用目录</button>
-          <button id="btn-config-export" class="btn">导出脱敏配置</button>
-          <button id="btn-config-import" class="btn">导入脱敏配置</button>
+          <button id="btn-config-restore" class="btn">恢复本机备份</button>
         </div>
-        <p id="config-status" class="hint"></p>
+        <p class="hint">可分享偏好只含窗口尺寸、遮罩、空闲屏保、通知和更新偏好。导入旧文件也只读取这些项。</p>
+        <div class="field-row">
+          <button id="btn-config-export" class="btn">导出可分享偏好</button>
+          <button id="btn-config-import" class="btn">导入偏好</button>
+        </div>
+        <p id="config-status" class="hint" role="status"></p>
       </section>
 
       <section class="panel" data-drawer-group="service" data-desktop-panel="harness">
@@ -106,7 +110,9 @@
             <option value="">自定义</option>
             <option value="official">官方 0.3.0-rc.4 (npx)</option>
           </select>
-          <input id="cfg-command" type="text" />
+          <input id="cfg-command" type="text" aria-describedby="cfg-status" />
+          <p id="cfg-status" class="hint" role="status"></p>
+          <label><input id="cfg-autostart" type="checkbox" /> 随桌面端自动启动 Harness</label>
         </div>
         <div class="field">
           <label for="cfg-dshhome">DSH_HOME(留空用默认)</label>

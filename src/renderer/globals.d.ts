@@ -132,7 +132,7 @@ interface DesktopApi {
   config: {
     backup(): Promise<string>
     exportSafe(): Promise<string | null>
-    importSafe(): Promise<unknown | null>
+    importSafe(mode?: 'portable' | 'local'): Promise<true | null>
   }
   diagnostics: {
     collect(): Promise<Record<string, unknown>>

@@ -90,7 +90,7 @@ const api = {
   config: {
     backup: () => ipcRenderer.invoke('config:backup'),
     exportSafe: () => ipcRenderer.invoke('config:exportSafe'),
-    importSafe: () => ipcRenderer.invoke('config:importSafe'),
+    importSafe: (mode?: 'portable' | 'local') => ipcRenderer.invoke('config:importSafe', mode),
   },
   appearance: {
     getConfig: () => ipcRenderer.invoke('appearance:getConfig'),

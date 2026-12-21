@@ -33,7 +33,11 @@ export function createMainWindow(deps: DesktopSettingsDeps): BrowserWindow {
   const saveSize = (): void => {
     if (win.isDestroyed() || win.isFullScreen()) return
     const [width, height] = win.getSize()
-    config.update('window', { width, height })
+    try {
+      config.update('window', { width, height })
+    } catch (error) {
+      console.warn('[window] 未能保存窗口尺寸', String(error))
+    }
   }
   win.on('resize', () => {
     if (resizeTimer !== null) clearTimeout(resizeTimer)

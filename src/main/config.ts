@@ -14,6 +14,8 @@ import { HARNESS_COMMAND } from './rpc-protocol'
 export interface HarnessConfig {
   /** 官方 CLI 或本地兼容脚本，端口由操作系统分配。 */
   command: string
+  /** 仅用于无有效备份时的本机修复，绝不执行。 */
+  repairCommand?: string
   /** 应用启动时自动启动托管服务。 */
   autoStart: boolean
   /** 托管进程意外退出后自动重启。 */
@@ -378,7 +380,129 @@ export function activeConfigStore(): ConfigStore | null {
   return activeStore
 }
 
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function merge<T>(base: T, patch: Partial<T>): T {
+  const out = { ...base } as Record<string, unknown>
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined || key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+    const previous = out[key]
+    out[key] = record(previous) && record(value) ? merge(previous, value) : value
+  }
+  return out as T
+}
+
+// 只冻结自己的副本。读配置的高频路径（例如网关认证）无需每次都复制任务和历史记录。
+function freezeSnapshot<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const child of Object.values(value)) freezeSnapshot(child)
+    Object.freeze(value)
+  }
+  return value
+}
+
+function checkShape(value: unknown, defaults: unknown, path = 'config'): void {
+  if (defaults === null) return // 可空字段在下面逐项检查
+  if (Array.isArray(defaults)) {
+    if (Array.isArray(value)) return
+  } else if (record(defaults)) {
+    if (record(value)) {
+      for (const [key, sample] of Object.entries(defaults)) checkShape(value[key], sample, path + '.' + key)
+      return
+    }
+  } else if (typeof value === typeof defaults && (typeof value !== 'number' || Number.isFinite(value))) return
+  throw new Error(`配置字段 ${path} 格式错误`)
+}
+
+/** 主文件、轮换备份、导入和更新共用迁移和校验，绝不在正式配置上迁移。 */
+function prepare(raw: unknown, repair = false): AppConfig {
+  if (!record(raw) || !Object.keys(DEFAULTS).some(key => Object.hasOwn(raw, key))) {
+    throw new Error('文件中没有可用的配置分区')
+  }
+  const config = merge(structuredClone(DEFAULTS), structuredClone(raw) as Partial<AppConfig>)
+  Reflect.deleteProperty(config, 'preview')
+  // 兼容曾把定时任务数组写成 {0:...} 的旧版本。
+  if (record(config.scheduledTasks)) config.scheduledTasks = Object.values(config.scheduledTasks) as AppConfig['scheduledTasks']
+  checkShape(config, DEFAULTS)
+  const { harness, remote, appearance, screensaver, window } = config
+  for (const key of ['mode', 'port', 'url', 'launchToken']) Reflect.deleteProperty(harness, key)
+  if (!record(raw.qq) || !Object.hasOwn(raw.qq, 'acknowledgedFriendSetting')) {
+    config.qq.acknowledgedFriendSetting = config.qq.enabled
+  }
+  const legacy = record(raw.appearance) ? raw.appearance : {}
+  if (appearance.window.path === null && typeof legacy.windowWallpaper === 'string') appearance.window.path = legacy.windowWallpaper
+  if (appearance.screensaver.path === null && typeof legacy.screensaverWallpaper === 'string') appearance.screensaver.path = legacy.screensaverWallpaper
+  Reflect.deleteProperty(appearance, 'windowWallpaper')
+  Reflect.deleteProperty(appearance, 'screensaverWallpaper')
+
+  if (![harness.cwd, harness.dshHome, appearance.phone.path, appearance.screensaver.path, appearance.window.path]
+    .every(path => path === null || typeof path === 'string')) throw new Error('配置中的目录或壁纸路径无效')
+  const backup = screensaver.systemScreensaverBackup
+  if (backup !== null && (!record(backup) || !Object.values(backup).every(v => typeof v === 'string'))) {
+    throw new Error('系统屏保备份无效')
+  }
+  if (![window.width, window.height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 65535) ||
+      appearance.mask < 0 || appearance.mask > 0.9 || screensaver.idleMinutes <= 0) throw new Error('窗口、屏保或遮罩设置无效')
+  if (!Number.isInteger(remote.port) || remote.port < 1 || remote.port > 65535 || !remote.bindHost.trim() ||
+      (remote.expiresAt !== null && !Number.isFinite(remote.expiresAt))) throw new Error('远程访问设置无效')
+  for (const device of [...remote.approvedDevices, ...remote.blacklistedDevices]) {
+    if (!record(device) || typeof device.id !== 'string' || !device.id ||
+        ('paused' in device && typeof device.paused !== 'boolean')) throw new Error('设备列表无效')
+  }
+  if (![...remote.presetWorkspaceRoots, ...config.namedChatSessions].every(v => typeof v === 'string') ||
+      ![...Object.values(config.chatSessions), ...Object.values(config.defaultTaskSessions),
+        ...Object.values(config.workspaceMemories), ...config.activities, ...config.auditLog,
+        ...config.taskQueue, ...config.taskHistory].every(record)) throw new Error('配置列表格式无效')
+  for (const task of config.scheduledTasks) {
+    if (!record(task) || !record(task.delay) || !Number.isFinite(task.nextAt) || typeof task.description !== 'string' ||
+        typeof task.channel !== 'string' || typeof task.userId !== 'string' || typeof task.id !== 'string' ||
+        !(task.delay.kind === 'once' ? Number.isFinite(task.delay.delayMs) :
+          task.delay.kind === 'daily' && Number.isFinite(task.delay.hours) && Number.isFinite(task.delay.minutes))) {
+      throw new Error('定时任务无效')
+    }
+  }
+  if (harness.repairCommand !== undefined && typeof harness.repairCommand !== 'string') throw new Error('待修复命令格式无效')
+  try {
+    harness.command = managedCommand(harness.command)
+  } catch (error) {
+    if (!repair) throw error
+    // 没有可用备份时保留原文给本地抽屉修复。窗口尺寸等无关写入仍能正常完成。
+    harness.repairCommand = harness.command
+    harness.command = HARNESS_COMMAND
+  }
+  if (harness.repairCommand !== undefined) harness.autoStart = false
+  return freezeSnapshot(config)
+}
+
+function readConfig(path: string, repair = false): AppConfig {
+  return prepare(JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')), repair)
+}
+
+/** 可分享文件只包含这些无自由文本的偏好。导入同样只接收这些字段，避免混入本机状态。 */
+function portableSettings(raw: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {}
+  const fields = {
+    window: ['width', 'height'],
+    appearance: ['mask'],
+    screensaver: ['enabled', 'idleMinutes'],
+    notifications: Object.keys(DEFAULTS.notifications),
+    updater: ['autoCheck'],
+  }
+  for (const [section, keys] of Object.entries(fields)) {
+    const source = raw[section]
+    if (source === undefined) continue
+    if (!record(source)) throw new Error('配置分区格式错误 ' + section)
+    const entries = keys.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]])
+    if (entries.length > 0) result[section] = Object.fromEntries(entries)
+  }
+  return result
+}
+
 export class ConfigStore {
+  /** 只有从有效主文件读取或成功写入后，才可以轮换上一版。 */
+  private rotate = false
   private config: AppConfig
   private readonly path: string
   private readonly db: LocalDb
@@ -388,7 +512,6 @@ export class ConfigStore {
   constructor() {
     this.path = join(app.getPath('userData'), 'config.json')
     this.config = this.load()
-    this.migrateHarnessConfig()
     this.db = new LocalDb(app.getPath('userData'))
     // 登记为进程内当前实例(见上方 activeConfigStore 的说明)。入口现在会显式把
     // config 注入 EventHub,这条是给"只拿到 harness 的转发层"兜底用的;漏掉赋值会让
@@ -400,7 +523,12 @@ export class ConfigStore {
       const dbNotice = `本地数据库损坏,已隔离到 ${dbRecovered} 并重建(活动记录、审计与任务队列历史已重置)。`
       this.recoveryNotice = this.recoveryNotice === null ? dbNotice : `${this.recoveryNotice}\n${dbNotice}`
     }
-    this.migrateLegacyData()
+    try {
+      this.migrateLegacyData()
+    } catch (error) {
+      console.error('[config] 旧数据迁移失败', String(error))
+      this.recoveryNotice = [this.recoveryNotice, '旧数据未完成迁移，请检查数据目录。'].filter(Boolean).join('\n')
+    }
   }
 
   /** 配置恢复提示(无恢复时返回 null)。界面据此告知用户文件已隔离、旧文件在哪。 */
@@ -416,115 +544,48 @@ export class ConfigStore {
     this.db.migrateFromLegacy(this.config.activities, this.config.auditLog, this.config.taskQueue)
     if (this.db.activities().length > 0 || this.db.auditList().length > 0 || this.db.taskQueue().length > 0) {
       // 导入成功后清空 JSON 中的重复数据,避免双重维护。
-      this.config.activities = []
-      this.config.auditLog = []
-      this.config.taskQueue = []
-      this.save()
+      this.commit({ ...this.config, activities: [], auditLog: [], taskQueue: [] })
     }
   }
 
-  /**
-   * 读取配置。
-   *
-   * 解析失败时**不静默回默认值**——那会让用户在毫不知情的情况下丢掉远程令牌、已批准
-   * 设备、定时任务与工作区记忆,而下一次 save() 就把默认值固化。改为:把损坏文件改名
-   * 隔离,优先用上一次成功保存的 `config.json.bak` 恢复,并把经过记入 recoveryNotice。
-   */
   private load(): AppConfig {
-    try {
-      if (!existsSync(this.path)) return structuredClone(DEFAULTS)
-      // 剥离 UTF-8 BOM:PowerShell/部分编辑器保存的 JSON 可能带 BOM,JSON.parse 不接受。
-      const text = readFileSync(this.path, 'utf8').replace(/^\uFEFF/, '')
-      const raw = JSON.parse(text) as Partial<AppConfig>
-      const config = this.merge(DEFAULTS, raw)
-      // 兼容旧版本扁平字段(windowWallpaper/screensaverWallpaper → 新结构)。
-      const legacy = (raw.appearance ?? {}) as {
-        windowWallpaper?: string | null
-        screensaverWallpaper?: string | null
-      }
-      if (config.appearance.window.path === null && typeof legacy.windowWallpaper === 'string') {
-        config.appearance.window.path = legacy.windowWallpaper
-      }
-      if (config.appearance.screensaver.path === null && typeof legacy.screensaverWallpaper === 'string') {
-        config.appearance.screensaver.path = legacy.screensaverWallpaper
-      }
-      // 兼容新增的 QQ 平台侧确认标记:老配置文件没有该字段时,已启用 QQ 的视为已确认
-      // (此前启用必须自行配置白名单,属已做过的显式决策),未启用的留 false —— 等其首次
-      // 启用时走强制确认引导。老配置写回后该字段即固化,不再走本分支。
-      if (!('acknowledgedFriendSetting' in (raw.qq ?? {}))) {
-        config.qq.acknowledgedFriendSetting = raw.qq?.enabled === true
-      }
-      // 兼容损坏的数组分区(旧 bug 把数组存成 {0:...} 对象)。
-      if (config.scheduledTasks !== null && typeof config.scheduledTasks === 'object' && !Array.isArray(config.scheduledTasks)) {
-        config.scheduledTasks = Object.values(config.scheduledTasks as Record<string, never>)
-      }
-      if (!Array.isArray(config.remote.approvedDevices)) config.remote.approvedDevices = []
-      if (!Array.isArray(config.remote.blacklistedDevices)) config.remote.blacklistedDevices = []
-      if (!Array.isArray(config.taskHistory)) config.taskHistory = []
-      if (!Array.isArray(config.taskQueue)) config.taskQueue = []
-      if (!Array.isArray(config.activities)) config.activities = []
-      if (!Array.isArray(config.auditLog)) config.auditLog = []
-      if (config.workspaceMemories === null || typeof config.workspaceMemories !== 'object' || Array.isArray(config.workspaceMemories)) config.workspaceMemories = {}
-      return config
-    } catch (error) {
-      console.error('[config] 配置文件解析失败:', String(error))
-      return this.recoverFromBrokenConfig()
-    }
-  }
-
-  /** 隔离损坏的 config.json,并尽量从 .bak 恢复;两者都不可用时才回默认值。 */
-  private recoverFromBrokenConfig(): AppConfig {
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-    const broken = `${this.path}.corrupt-${stamp}`
-    try {
-      copyFileSync(this.path, broken)
-    } catch {
-      // 复制失败不影响后续流程,仅少一份现场。
-    }
-    const backupPath = `${this.path}.bak`
-    if (existsSync(backupPath)) {
+    const backup = this.path + '.bak'
+    if (!existsSync(this.path) && !existsSync(backup)) return freezeSnapshot(structuredClone(DEFAULTS))
+    let detail = '主配置文件缺失。'
+    if (existsSync(this.path)) {
       try {
-        const raw = JSON.parse(readFileSync(backupPath, 'utf8').replace(/^\uFEFF/, '')) as Partial<AppConfig>
-        this.recoveryNotice =
-          `配置文件损坏,已隔离到 ${broken},并从上一次备份恢复设置。` +
-          '若发现设置不对,可关闭应用后用备份文件覆盖 config.json。'
-        console.warn('[config]', this.recoveryNotice)
-        return this.merge(DEFAULTS, raw)
-      } catch {
-        // 备份同样损坏:继续走默认值分支。
+        const config = readConfig(this.path)
+        this.rotate = true
+        if (config.harness.repairCommand !== undefined) this.recoveryNotice = '启动命令待修复，请在本地设置的「Harness 服务」中修改。'
+        return config
+      } catch (error) {
+        console.error('[config] 配置校验失败', String(error))
+        const broken = this.path + '.corrupt-' + new Date().toISOString().replace(/[:.]/g, '-')
+        try {
+          copyFileSync(this.path, broken)
+          detail = `主配置无效，原文件已另存到 ${broken}。`
+        } catch {
+          detail = '主配置无法读取或校验失败，未能另存原文件。'
+        }
       }
     }
-    this.recoveryNotice =
-      `配置文件损坏,已隔离到 ${broken},当前使用默认设置(远程令牌、已连接设备、定时任务等需要重新配置)。`
-    console.warn('[config]', this.recoveryNotice)
-    return structuredClone(DEFAULTS)
-  }
-
-  /** 老配置、备份恢复和导入使用同一迁移路径，不再持久化外部地址或令牌。 */
-  private migrateHarnessConfig(): void {
-    // 0.7.1 起移除了「预览实例」(本地构建切换),清掉老配置里的残留。
-    Reflect.deleteProperty(this.config as unknown as Record<string, unknown>, 'preview')
-    if (typeof this.config.harness !== 'object' || this.config.harness === null || Array.isArray(this.config.harness)) {
-      this.config.harness = structuredClone(DEFAULTS.harness)
-    }
-    const config = this.config.harness
-    for (const key of ['mode', 'port', 'url', 'launchToken']) Reflect.deleteProperty(config, key)
-    config.command = managedCommand(typeof config.command === 'string' ? config.command : HARNESS_COMMAND)
-  }
-
-  private merge<T>(base: T, patch: Partial<T>): T {
-    const out: Record<string, unknown> = { ...(base as Record<string, unknown>) }
-    for (const [key, value] of Object.entries(patch as Record<string, unknown>)) {
-      if (value === undefined) continue
-      const baseValue = (base as Record<string, unknown>)[key]
-      if (baseValue !== null && typeof baseValue === 'object' && !Array.isArray(baseValue) &&
-          value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        out[key] = this.merge(baseValue, value)
-      } else {
-        out[key] = value
+    if (existsSync(backup)) {
+      try {
+        const config = readConfig(backup)
+        this.recoveryNotice = detail + '已从上一次备份恢复设置。请复核远程访问和启动设置。'
+        return config
+      } catch (error) {
+        console.warn('[config] 备份校验失败', String(error))
       }
     }
-    return out as T
+    this.recoveryNotice = detail + '没有可用备份，已停用自动启动。请在本地设置的「Harness 服务」中修复。'
+    try {
+      return readConfig(this.path, true)
+    } catch {
+      const defaults = structuredClone(DEFAULTS)
+      defaults.harness.autoStart = false
+      return freezeSnapshot(defaults)
+    }
   }
 
   get(): AppConfig {
@@ -536,54 +597,41 @@ export class ConfigStore {
     return this.path
   }
 
-  /** 将不含凭据的配置快照写入指定文件。 */
   exportSafe(target: string): void {
-    const safe = structuredClone(this.config)
-    safe.remote.token = ''
-    safe.qq.appSecret = ''
-    safe.telegram.token = ''
-    writeFileSync(target, JSON.stringify(safe, null, 2), 'utf8')
+    const preferences = portableSettings({ ...this.config })
+    writeFileSync(target, JSON.stringify(preferences, null, 2), 'utf8')
   }
 
-  /**
-   * 从备份恢复非敏感配置,保留本机现有凭据。
-   *
-   * 只接受本应用导出的配置形状:未知顶层键直接忽略——否则误选一份诊断报告
-   * (dsh-diagnostics.json)会把它的 schemaVersion/logs 等字段永久写进 config.json。
-   */
-  importSafe(source: string): AppConfig {
-    const parsed: unknown = JSON.parse(readFileSync(source, 'utf8').replace(/^\uFEFF/, ''))
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('文件内容不是配置对象(应为「导出脱敏配置」生成的 JSON)')
+  /** 跨机默认只导入偏好。可信本机恢复须显式选择，始终保留本机凭据、访问授权和系统屏保备份。 */
+  importSafe(source: string, mode: 'portable' | 'local' = 'portable'): AppConfig {
+    const raw: unknown = JSON.parse(readFileSync(source, 'utf8').replace(/^\uFEFF/, ''))
+    if (!record(raw)) throw new Error('文件内容不是配置对象')
+    const patch = portableSettings(raw)
+    if (mode === 'local') {
+      for (const key of ['harness', 'appearance', 'usage', 'bot', 'workspaceMemories', 'scheduledTasks',
+        'chatSessions', 'defaultTaskSessions', 'namedChatSessions', 'taskHistory']) {
+        if (Object.hasOwn(raw, key)) patch[key] = raw[key]
+      }
+      if (record(raw.remote) && Object.hasOwn(raw.remote, 'presetWorkspaceRoots')) {
+        patch.remote = { presetWorkspaceRoots: raw.remote.presetWorkspaceRoots }
+      }
     }
-    // 仅保留 DEFAULTS 里已知的顶层键,过滤 null(避免用 null 覆盖整个分区)。
-    const raw: Record<string, unknown> = {}
-    for (const key of Object.keys(DEFAULTS)) {
-      const value = (parsed as Record<string, unknown>)[key]
-      if (value !== undefined && value !== null) raw[key] = value
+    if (!Object.keys(patch).length) throw new Error('文件中没有可用的配置分区，已取消导入')
+    const next = merge(this.config, patch as Partial<AppConfig>)
+    if (record(patch.harness) && Object.hasOwn(patch.harness, 'command') && patch.harness.repairCommand === undefined) {
+      delete next.harness.repairCommand
     }
-    if (Object.keys(raw).length === 0) {
-      throw new Error('文件中没有可用的配置分区,已取消导入')
-    }
-    const currentSecrets = {
-      remoteToken: this.config.remote.token,
-      qqSecret: this.config.qq.appSecret,
-      telegramToken: this.config.telegram.token,
-    }
-    const next = this.merge(this.config, raw as Partial<AppConfig>)
-    next.remote.token = currentSecrets.remoteToken
-    next.qq.appSecret = currentSecrets.qqSecret
-    next.telegram.token = currentSecrets.telegramToken
-    this.config = next
-    this.migrateHarnessConfig()
-    this.save()
-    return this.config
+    return this.commit(next)
   }
 
-  /** 创建带时间戳的脱敏本地配置备份。 */
+  /** 本地文件可能含路径、任务和会话标识，不能当作可分享的偏好。 */
   backup(): string {
-    const target = join(dirname(this.path), `config.backup-safe-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
-    this.exportSafe(target)
+    const target = join(dirname(this.path), `config.backup-local-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
+    const local = structuredClone(this.config)
+    local.remote.token = ''
+    local.qq.appSecret = ''
+    local.telegram.token = ''
+    writeFileSync(target, JSON.stringify(local, null, 2), 'utf8')
     return target
   }
 
@@ -622,52 +670,39 @@ export class ConfigStore {
     this.db.upsertTaskQueueEntry(entry)
   }
 
-  /** 合并指定分区后持久化。数组分区(如 scheduledTasks)整体替换。 */
+  /** 调用方拿到结果时，磁盘和内存均已确认。数组分区整体替换。 */
   update<K extends keyof AppConfig>(section: K, patch: Partial<AppConfig[K]>): AppConfig[K] {
-    const previous = this.config[section]
-    if (Array.isArray(patch)) {
-      this.config[section] = patch as never
-    } else {
-      this.config[section] = this.merge(this.config[section], patch)
-    }
-    if (section === 'harness') this.migrateHarnessConfig()
-    // 这三个分区同时在官方设置和本地抽屉中即改即存，保存失败时两边都必须读到旧值。
-    if (!this.save() && (section === 'screensaver' || section === 'notifications' || section === 'updater')) {
-      this.config[section] = previous
-      throw new Error('桌面端设置未保存，请检查数据目录是否可写。')
-    }
-    return this.config[section]
+    const next = { ...this.config }
+    next[section] = (Array.isArray(patch) ? patch : merge(this.config[section], patch)) as AppConfig[K]
+    if (section === 'harness' && Object.hasOwn(patch, 'command')) delete next.harness.repairCommand
+    return this.commit(next)[section]
   }
 
-  /**
-   * 保存配置。
-   *
-   * 先写临时文件再 rename 覆盖:writeFileSync 直接写目标会先截断,一旦中途失败
-   * (磁盘满、进程被强杀)就留下半截 JSON,下次启动即判为损坏。rename 在同一卷上
-   * 是原子的,因此目标文件要么是旧的完整内容、要么是新的完整内容。
-   * 覆盖前把上一版留作 `config.json.bak`,供损坏时回退。
-   */
-  private save(): boolean {
-    const tmp = `${this.path}.tmp`
+  private commit(next: AppConfig): AppConfig {
+    const candidate = prepare(next)
+    if (!this.save(candidate)) throw new Error('桌面端设置未保存，请检查数据目录是否可写。')
+    this.config = candidate
+    this.rotate = true
+    return candidate
+  }
+
+  /** 轮换已校验的内存快照，绝不重新复制可能已损坏的主文件。两次替换都在同目录完成。 */
+  private save(candidate: AppConfig): boolean {
+    const tmp = this.path + '.tmp'
+    const backup = this.path + '.bak'
     try {
       mkdirSync(dirname(this.path), { recursive: true })
-      const text = JSON.stringify(this.config, null, 2)
-      writeFileSync(tmp, text, 'utf8')
-      if (existsSync(this.path)) {
-        try {
-          copyFileSync(this.path, `${this.path}.bak`)
-        } catch {
-          // 备份失败不阻断保存。
-        }
+      writeFileSync(tmp, JSON.stringify(candidate, null, 2), { flush: true })
+      if (this.rotate) {
+        writeFileSync(backup + '.tmp', JSON.stringify(this.config, null, 2), { flush: true })
+        renameSync(backup + '.tmp', backup)
       }
       renameSync(tmp, this.path)
       return true
     } catch (error) {
-      console.error('[config] 保存失败:', error)
-      try {
-        rmSync(tmp, { force: true })
-      } catch {
-        // 清理失败无影响。
+      console.error('[config] 保存失败', String(error))
+      for (const path of [tmp, backup + '.tmp']) {
+        try { rmSync(path, { force: true }) } catch { /* 保留原始错误 */ }
       }
       return false
     }

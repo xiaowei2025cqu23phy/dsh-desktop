@@ -134,7 +134,7 @@ At the limit, you can choose to receive a warning or block new tasks from starti
 ### Service and maintenance
 
 - **Harness service** starts with the app on a port assigned by the OS and restarts after a crash. Change the working directory or `DSH_HOME`, read the logs or restart the service here.
-- **Backup and restore** saves a local copy of your desktop settings and lets you export or import a sanitized JSON file. Backups and exports omit the gateway token, QQ AppSecret and Telegram token. Imports keep the existing values on this PC. Back up sessions and wallpaper images separately.
+- **Backup and restore** shares only window size, wallpaper mask, idle screensaver, notification and update preferences. Normal imports use the same list. Keep local backups private. They may contain paths, commands, tasks, chat IDs and workspace notes. Only restore trusted local backups because commands and scheduled tasks may run. Both imports preserve current credentials, access permissions and system screensaver backups. Manual backups omit the gateway token, QQ AppSecret and Telegram token. Back up sessions and wallpaper files separately.
 - **Diagnostics and support** collects and exports a redacted report. Review hostnames, paths, network addresses and log entries before sharing it.
 - **Software updates** checks GitHub Releases at startup or on demand. When an update is available, open the download page to install it yourself.
 

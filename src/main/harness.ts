@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
 import { HarnessClient, HarnessError } from './client'
 import type { HarnessConfig } from './config'
-import { HARNESS_COMMAND, HARNESS_VERSION } from './rpc-protocol'
+import { HARNESS_VERSION } from './rpc-protocol'
 import { installSettingsBundle, webPatchIndex } from './settings-bundle'
 
 export type HarnessState = 'idle' | 'starting' | 'running' | 'stopping' | 'stopped' | 'error'
@@ -89,7 +89,7 @@ export class HarnessManager extends EventEmitter {
   }
 
   updateConfig(next: HarnessConfig): void {
-    const restart = next.command !== this.config.command ||
+    const restart = next.command !== this.config.command || next.repairCommand !== this.config.repairCommand ||
       next.dshHome !== this.config.dshHome || next.cwd !== this.config.cwd
     this.config = next
     if (restart && (this.current || next.autoStart)) void this.restart()
@@ -140,6 +140,7 @@ export class HarnessManager extends EventEmitter {
     // npx/CLI 在 Windows 使用管道时可能不输出登录 URL。每次独占新文件，避免复用旧凭据。
     const file = join(tmpdir(), `dsh-desktop-${randomUUID()}.out.log`)
     try {
+      if (this.config.repairCommand !== undefined) throw new Error('请先在桌面设置中修复启动命令')
       const template = managedCommand(this.config.command)
       const [command, ...args] = splitCommand(template)
       const cwd = this.config.cwd?.trim() || join(homedir(), 'dsh-workspace')
@@ -336,7 +337,10 @@ async function terminate(child: ChildProcess): Promise<void> {
 
 /** 迁移已保存的官方 npx 命令，保留自定义可执行文件和参数。 */
 export function managedCommand(template: string): string {
-  const parts = splitCommand(template.trim() || HARNESS_COMMAND)
+  if (/[\r\n\0]/.test(template) || /["']/.test(template.replace(/"[^"]*"|'[^']*'/g, ''))) {
+    throw new Error('启动命令包含换行、空字符或未闭合的引号')
+  }
+  const parts = splitCommand(template.trim())
   const result: string[] = []
   for (let i = 0; i < parts.length; i++) {
     const arg = parts[i]
@@ -349,7 +353,8 @@ export function managedCommand(template: string): string {
       ? `@deepseek-ai/dsh@${HARNESS_VERSION}`
       : arg)
   }
-  if (!result.length) throw new Error('启动命令为空')
+  if (!result[0]?.trim()) throw new Error('启动命令为空')
+  if (result[0].startsWith('-')) throw new Error('启动命令缺少可执行文件')
   return [...result, '--port', '0', '--no-open'].map(quote).join(' ')
 }
 
