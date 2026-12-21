@@ -496,11 +496,25 @@ async function saveScreensaverConfig(patch: object): Promise<void> {
 }
 
 async function loadRegistered(): Promise<void> {
+  const register = $id('btn-ss-register') as HTMLButtonElement
+  const unregister = $id('btn-ss-unregister') as HTMLButtonElement
+  register.disabled = unregister.disabled = true
+  const hint = $id('ss-registered')
+  hint.textContent = '正在检查系统屏保…'
   try {
-    const registered = await API.screensaver.systemRegistered()
-    $id('ss-registered').textContent = registered ? '✓ 已注册为系统屏保' : ''
+    const { owner, canRestore } = await API.screensaver.systemRegistered()
+    const state = {
+      own: canRestore ? '已注册本应用，取消时将恢复原设置' : '已注册本应用，但缺少备份。请在 Windows 中手动更改',
+      other: '当前为其他屏保。注册本应用会备份并替换它',
+      unset: 'Windows 未设置屏保',
+      unknown: '无法读取系统屏保设置，请检查 Windows 权限',
+    }
+    hint.textContent = state[owner]
+    register.disabled = owner === 'unknown'
+    register.textContent = owner === 'own' ? '更新系统超时' : '注册为系统屏保'
+    unregister.disabled = !canRestore
   } catch {
-    // 忽略
+    hint.textContent = '无法读取系统屏保设置'
   }
 }
 

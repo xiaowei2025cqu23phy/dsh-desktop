@@ -6,6 +6,21 @@ import { BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { attachSettingsBridge, type DesktopSettingsDeps } from './settings-bridge'
 
+/** 托盘、通知和二次启动只认主窗口，不能误把全屏屏保当成主窗口。 */
+export function mainWindowPresenter(create: () => BrowserWindow): () => void {
+  let current: BrowserWindow | null = null
+  return () => {
+    if (!current || current.isDestroyed()) {
+      const win = create()
+      current = win
+      win.once('closed', () => { if (current === win) current = null })
+    }
+    if (current.isMinimized()) current.restore()
+    current.show()
+    current.focus()
+  }
+}
+
 export function createMainWindow(deps: DesktopSettingsDeps): BrowserWindow {
   const { config } = deps
   const saved = config.get().window ?? { width: 1280, height: 800 }

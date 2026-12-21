@@ -1,11 +1,11 @@
 /** Windows desktop notifications for important Harness state changes. */
-import { BrowserWindow, Notification } from 'electron'
+import { Notification } from 'electron'
 import type { ConfigStore, NotificationConfig } from './config'
 
 export type NotificationKind = 'approval' | 'question' | 'taskDone' | 'taskFail' | 'update'
 
 export class DesktopNotifications {
-  constructor(private readonly config: ConfigStore) {}
+  constructor(private readonly config: ConfigStore, private readonly showMainWindow: () => void) {}
 
   getConfig(): NotificationConfig {
     return this.config.get().notifications
@@ -25,18 +25,7 @@ export class DesktopNotifications {
     const urgent = kind === 'approval' || kind === 'taskFail'
     if (config.quietHoursEnabled && quiet && !(urgent && config.urgentBypassQuiet)) return
     const notification = new Notification({ title, body: body.slice(0, 240) })
-    notification.on('click', () => {
-      if (onClick !== undefined) {
-        onClick()
-        return
-      }
-      const win = BrowserWindow.getAllWindows().find((item) => !item.isDestroyed())
-      if (win !== undefined) {
-        if (win.isMinimized()) win.restore()
-        win.show()
-        win.focus()
-      }
-    })
+    notification.on('click', onClick ?? this.showMainWindow)
     notification.show()
   }
 }

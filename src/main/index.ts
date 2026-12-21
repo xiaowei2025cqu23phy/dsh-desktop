@@ -6,7 +6,7 @@
  * - 无参数:正常模式(主窗口 + 托盘 + 空闲检测)。
  */
 
-import { app, BrowserWindow, dialog, powerMonitor, shell } from 'electron'
+import { app, dialog, powerMonitor, shell } from 'electron'
 import { createWriteStream, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { AppearanceManager } from './appearance'
@@ -23,8 +23,8 @@ import { ScreensaverController } from './screensaver'
 import { TelegramBotAdapter } from './telegram-bot'
 import { UpdateChecker } from './updater'
 import { AppTray } from './tray'
-import { registerIpc } from './ipc'
-import { createMainWindow } from './windows'
+import { registerIpc, registerWallpaperIpc } from './ipc'
+import { createMainWindow, mainWindowPresenter } from './windows'
 
 // 开发模式(未打包,electron .)使用独立 userData:避免与打包版共享 config.json、
 // 单实例锁与日志,防止「开发实例把正式版顶掉 / 正式版被开发实例占锁」这类互踢。
@@ -180,40 +180,49 @@ if (!gotLock) {
   // 已有实例在运行:把屏保请求转发给它,然后退出。
   app.quit()
 } else {
-  let mainWindow: BrowserWindow | null = null
-  let tray: AppTray | null = null
-  let screensaver: ScreensaverController
-  let harness: HarnessManager
-  let quitting = false
-  app.on('second-instance', (_event, argv) => {
-    console.log('[main] second-instance argv:', JSON.stringify(argv))
-    const wantsScreensaver = argv.some((arg) => SCREENSAVER_ARGS.includes(arg.toLowerCase()))
-    console.log('[main] wantsScreensaver:', wantsScreensaver)
-    if (wantsScreensaver) {
-      // Windows 系统屏保拉起:受退出冷却约束,防止"退出后又立刻被拉起"循环。
-      void screensaver.activate('system').catch((error) => {
-        console.error('[screensaver] 激活失败:', error instanceof Error ? error.message : String(error))
-      })
-    } else if (mainWindow !== null && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.show()
-      mainWindow.focus()
-    }
-  })
-
   app.whenReady().then(async () => {
     const config = new ConfigStore()
-    const screensaverOnly = isScreensaverLaunch()
-    const settingsBundle = join(__dirname, '..', '..', 'plugins', 'dsh-desktop-settings')
-    harness = new HarnessManager(config.get().harness, screensaverOnly ? undefined : settingsBundle)
-    const models = new ModelManager(() => harness.client())
-    screensaver = new ScreensaverController(config)
+    const screensaver = new ScreensaverController(config)
     const appearance = new AppearanceManager(config)
-    const notifications = new DesktopNotifications(config)
+    let tray: AppTray | null = null
+    let quitting = false
+    let showMainWindow: () => void
+    registerWallpaperIpc(appearance)
+    screensaver.start()
+    app.once('will-quit', () => {
+      screensaver.dispose()
+      config.close()
+    })
+    app.on('second-instance', (_event, argv) => {
+      if (quitting) return
+      if (argv.some(arg => SCREENSAVER_ARGS.includes(arg.toLowerCase()))) {
+        void screensaver.activate('system').catch(error => console.error('[screensaver] 激活失败', error))
+      } else showMainWindow()
+    })
+
+    if (isScreensaverLaunch()) {
+      // 独立 /s：最后一个窗口关闭时由 Electron 正常退出。只有普通二次启动才继续初始化桌面。
+      await new Promise<void>((resolve, reject) => {
+        showMainWindow = resolve
+        void screensaver.activate('system').catch(reject)
+      })
+    }
+
+    const settingsBundle = join(__dirname, '..', '..', 'plugins', 'dsh-desktop-settings')
+    const harness = new HarnessManager(config.get().harness, settingsBundle)
+    const models = new ModelManager(() => harness.client())
+    const present = mainWindowPresenter(() => createMainWindow({ config, harness, screensaver }))
+    showMainWindow = () => {
+      if (quitting) return
+      present()
+      screensaver.deactivate('main-window')
+    }
+    const notifications = new DesktopNotifications(config, showMainWindow)
     // mux 事件中枢:由 EventHub 管理,订阅者包括远程客户端与命令核心。
     const events = new EventHub(harness, config)
     // 统一远程命令核心(QQ / Telegram / Webhook 共用)。
     const commands = new RemoteCommandProcessor(harness, config)
+    commands.setNotifier((kind, title, body) => notifications.show(kind, title, body))
     let telegramBot: TelegramBotAdapter | null = null
     let qqBot: QQBotAdapter | null = null
     // 审批/提问等交互帧转发给命令核心，应答由同一连接的 $events/result 关联。
@@ -273,13 +282,10 @@ if (!gotLock) {
         gateway.stop()
         screensaver.dispose()
         tray?.dispose()
-        await Promise.all([
-          screensaverOnly || config.get().harness.stopOnQuit ? harness.stop() : undefined,
-        ])
+        if (config.get().harness.stopOnQuit) await harness.stop()
         events.dispose()
         await qqBot?.stop()
         telegramBot?.stop()
-        config.close()
       })().catch((error) => {
         console.error('[main] 退出清理失败', error)
       }).finally(() => {
@@ -288,31 +294,12 @@ if (!gotLock) {
       })
     })
 
-    if (screensaverOnly) {
-      // 系统屏保模式:只启动屏保窗口,不创建主窗口与托盘。
-      screensaver.start()
-      await harness.start()
-      try {
-        await screensaver.activate('system')
-      } catch (error) {
-        console.error('[screensaver] 屏保模式启动失败:', error)
-        app.quit()
-      }
-      return
-    }
-
     // 正常模式:主窗口 + 托盘 + 空闲检测 + 远程网关 + QQ/Telegram 机器人。
     gateway.start()
     void qqBot.start()
     void telegramBot.start()
-    const openMainWindow = (): BrowserWindow => {
-      const win = createMainWindow({ config, harness, screensaver })
-      win.on('closed', () => { if (mainWindow === win) mainWindow = null })
-      return win
-    }
-    mainWindow = openMainWindow()
-
-    screensaver.start()
+    screensaver.startDesktop()
+    showMainWindow()
     tray = new AppTray({
       harness,
       screensaver,
@@ -327,12 +314,7 @@ if (!gotLock) {
           tray?.refresh()
         },
       },
-      showMainWindow: () => {
-        if (mainWindow === null || mainWindow.isDestroyed()) mainWindow = openMainWindow()
-        if (mainWindow.isMinimized()) mainWindow.restore()
-        mainWindow.show()
-        mainWindow.focus()
-      },
+      showMainWindow,
       openWebUi: () => {
         const url = harness.webUiUrl()
         if (url) void shell.openExternal(url)

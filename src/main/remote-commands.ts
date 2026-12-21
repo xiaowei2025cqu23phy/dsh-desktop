@@ -13,7 +13,7 @@
 import type { HarnessManager } from './harness'
 import type { ServerRequest } from './client'
 import type { ConfigStore, UsageConfig } from './config'
-import { DesktopNotifications, type NotificationKind } from './notifications'
+import type { NotificationKind } from './notifications'
 import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -317,9 +317,8 @@ export class RemoteCommandProcessor {
   private robotChatDir: string | null = null
   /** 已提示过安全提醒的群(进程内去重)。 */
   private groupNoticed = new Set<string>()
-  /** 预算阈值提醒出口(默认桌面通知;见 showNotice / setNotifier)。 */
+  /** 由宿主注入预算阈值提醒出口。 */
   private notifier: ((kind: NotificationKind, title: string, body: string) => void) | null = null
-  private desktopNotifications: DesktopNotifications | null = null
   /** 已提醒过的预算阈值:键 `${周期}-${period}-${warn|exceed}`,同一周期同一级别只打扰一次。 */
   private budgetNotices = new Map<string, boolean>()
 
@@ -1798,7 +1797,7 @@ export class RemoteCommandProcessor {
     }
   }
 
-  /** 注入预算提醒出口(缺省用桌面通知分级;测试可注入替身)。 */
+  /** 与审批通知共用宿主的分级设置和主窗口入口。 */
   setNotifier(fn: (kind: NotificationKind, title: string, body: string) => void): void {
     this.notifier = fn
   }
@@ -1806,13 +1805,7 @@ export class RemoteCommandProcessor {
   /** 发一条桌面通知:复用现有通知分级(enabled / 分级开关 / 勿扰),不新造通知通道。 */
   private showNotice(kind: NotificationKind, title: string, body: string): void {
     try {
-      if (this.notifier !== null) {
-        this.notifier(kind, title, body)
-        return
-      }
-      if (this.config === undefined) return
-      this.desktopNotifications ??= new DesktopNotifications(this.config)
-      this.desktopNotifications.show(kind, title, body)
+      this.notifier?.(kind, title, body)
     } catch (error) {
       // 个别平台/权限下通知会抛;预算判定与任务流程不受影响。
       console.warn('[budget] 通知发送失败:', error instanceof Error ? error.message : String(error))

@@ -88,6 +88,12 @@ async function exercise(app, dir) {
     })
   })
   const appRoot = process.env.DSH_TEST_ASAR || root
+  // 测试设置面板完全隔离 Windows 真实屏保。
+  const { windowsSaverRegistry } = require(join(appRoot, 'dist/main/screensaver-registry.js'))
+  windowsSaverRegistry.read = async () => ({
+    'SCRNSAVE.EXE': 'C:\\Other.scr', ScreenSaveActive: '1', ScreenSaveTimeOut: '600',
+  })
+  windowsSaverRegistry.write = async () => { throw new Error('测试不能写入系统屏保') }
   require(join(appRoot, 'dist/main/index.js'))
   await app.whenReady()
   assert.equal(app.getPath('userData'), join(dir, 'DeepSeek Harness Desktop-dev'))
@@ -182,6 +188,11 @@ async function exercise(app, dir) {
       await until('面板 ' + panel, () => desktop(`!document.getElementById('drawer').classList.contains('hidden')`))
       assert.equal(await visible('drawer-nav'), false)
       assert.deepEqual(await desktop(`Array.from(document.querySelectorAll('#drawer > .panel:not(.drawer-panel-hidden)'), item => item.dataset.desktopPanel)`), [panel])
+      if (panel === 'screensaver') {
+        await until('识别第三方屏保', () => desktop("document.getElementById('ss-registered').textContent.includes('其他屏保')"))
+        assert.equal(await desktop("document.getElementById('btn-ss-unregister').disabled"), true)
+        assert.equal(await desktop("document.getElementById('btn-ss-register').disabled"), false)
+      }
       if (panel === 'remote') {
         await until('未启用状态', () => desktop("document.getElementById('remote-pause-status').textContent === '未启用'"))
         assert.equal(await visible('btn-remote-pause'), false)

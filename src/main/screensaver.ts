@@ -12,9 +12,14 @@
  */
 
 import { app, BrowserWindow, ipcMain, powerMonitor, screen } from 'electron'
-import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import type { ConfigStore, ScreensaverConfig } from './config'
+import { saverOwner, validSnapshot, windowsSaverRegistry, type SaverRegistry, type SaverSnapshot } from './screensaver-registry'
+
+interface Registration {
+  owner: 'own' | 'other' | 'unset' | 'unknown'
+  canRestore: boolean
+}
 
 const IDLE_POLL_MS = 3000
 /** 空闲时间低于该秒数视为"用户已回来"。 */
@@ -38,13 +43,14 @@ export class ScreensaverController {
   /** 本次激活的来源(manual/idle/system),决定空闲回落安全网是否生效。 */
   private activationOrigin: 'manual' | 'idle' | 'system' = 'manual'
 
-  constructor(private config: ConfigStore) {}
+  constructor(private config: ConfigStore, private readonly registry: SaverRegistry = windowsSaverRegistry) {}
 
   getConfig(): ScreensaverConfig {
     return this.config.get().screensaver
   }
 
   setConfig(patch: Partial<ScreensaverConfig>): ScreensaverConfig {
+    if (Object.hasOwn(patch, 'systemScreensaverBackup')) throw new Error('不能手动更改系统屏保备份')
     const next = this.config.update('screensaver', patch)
     // 已注册为系统屏保时,超时值必须与注册表同步(否则改了「空闲分钟」不生效)。
     if (patch.idleMinutes !== undefined && typeof next.idleMinutes === 'number') {
@@ -55,20 +61,21 @@ export class ScreensaverController {
 
   /** 已注册系统屏保时,把新的空闲分钟数写入注册表超时值(失败不影响本地配置)。 */
   private async syncSystemTimeout(idleMinutes: number): Promise<void> {
-    if (process.platform !== 'win32') return
     try {
-      if (!await this.systemScreensaverRegistered()) return
+      const before = await this.registry.read()
+      if (saverOwner(before['SCRNSAVE.EXE'], this.systemScreensaverCommand()) !== 'own') return
+      if (idleMinutes !== this.getConfig().idleMinutes) return
       const timeout = String(Math.max(60, Math.round(idleMinutes * 60)))
-      await runReg('add', ['HKCU\\Control Panel\\Desktop', '/v', 'ScreenSaveTimeOut', '/t', 'REG_SZ', '/d', timeout, '/f'])
+      await this.registry.write(before, { ...before, ScreenSaveTimeOut: timeout })
     } catch {
-      // 注册表写入失败不影响配置保存;用户可在「注册为系统屏保」里重试。
+      // 本地配置已保存，不能确认系统屏保的归属时不写注册表。
+      console.warn('[screensaver] 未能同步系统超时，请在屏保面板复核')
     }
   }
 
-  /** 由应用入口调用:开始空闲轮询并注册 IPC。 */
+  /** 独立屏保只需要退出入口及锁屏、唤醒处理。 */
   start(): void {
-    this.registerIpc()
-    this.idleTimer = setInterval(() => void this.onIdleTick(), IDLE_POLL_MS)
+    ipcMain.handle('screensaver:deactivate', () => { this.deactivate() })
     powerMonitor.on('lock-screen', () => {
       this.locked = true
       this.deactivate()
@@ -82,6 +89,11 @@ export class ScreensaverController {
         this.deactivate()
       }
     })
+  }
+
+  startDesktop(): void {
+    this.registerIpc()
+    this.idleTimer = setInterval(() => void this.onIdleTick(), IDLE_POLL_MS)
   }
 
   dispose(): void {
@@ -192,89 +204,66 @@ export class ScreensaverController {
     return `"${process.execPath}" "${app.getAppPath()}"`
   }
 
-  /**
-   * 注册为 Windows 系统屏保(HKCU,无需管理员)。注册前备份原设置,取消时恢复。
-   *
-   * 已注册时**不重新读取注册表**:那时注册表里是本应用自己的命令,再备份一次会把
-   * 它当成"用户原设置"存下来,取消注册后就永远恢复不回去了。
-   */
-  async registerSystemScreensaver(): Promise<{ ok: boolean; message: string }> {
-    if (process.platform !== 'win32') {
-      return { ok: false, message: '仅 Windows 支持注册系统屏保' }
-    }
-    const cfg = this.config.get().screensaver
-    const command = this.systemScreensaverCommand()
-    const timeout = Math.max(60, Math.round(cfg.idleMinutes * 60))
-    try {
-      const alreadyRegistered = await this.systemScreensaverRegistered()
-      const existingBackup = cfg.systemScreensaverBackup
-      const hasBackup = existingBackup !== null && Object.keys(existingBackup).length > 0
-      if (!alreadyRegistered || !hasBackup) {
-        // 备份用户原有屏保设置,取消注册时恢复。仅在未注册(注册表仍是用户原值时)才刷新备份。
-        const backup = await queryDesktopRegistry()
-        this.config.update('screensaver', { systemScreensaverBackup: backup })
-      }
-      await runReg('add', ['HKCU\\Control Panel\\Desktop', '/v', 'SCRNSAVE.EXE', '/t', 'REG_SZ', '/d', command, '/f'])
-      await runReg('add', ['HKCU\\Control Panel\\Desktop', '/v', 'ScreenSaveActive', '/t', 'REG_SZ', '/d', '1', '/f'])
-      await runReg('add', ['HKCU\\Control Panel\\Desktop', '/v', 'ScreenSaveTimeOut', '/t', 'REG_SZ', '/d', String(timeout), '/f'])
-      const suffix = alreadyRegistered ? '(已更新超时;原设置备份保持不变)' : ''
-      return { ok: true, message: `已注册为系统屏保(超时 ${timeout} 秒)。${suffix}\n${command}` }
-    } catch (error) {
-      return { ok: false, message: `注册失败:${error instanceof Error ? error.message : String(error)}` }
-    }
+  private restorableBackup(): SaverSnapshot | null {
+    const backup = this.getConfig().systemScreensaverBackup
+    if (!validSnapshot(backup) || saverOwner(backup['SCRNSAVE.EXE'], this.systemScreensaverCommand()) === 'own') return null
+    return backup
   }
 
-  /**
-   * 取消系统屏保注册(恢复注册前的原设置)。
-   *
-   * 原本不存在的值用 `reg delete` 删掉,而不是写成空字符串——否则会在注册表里凭空
-   * 留下 `SCRNSAVE.EXE=""` 这类条目。
-   */
-  async unregisterSystemScreensaver(): Promise<{ ok: boolean; message: string }> {
-    if (process.platform !== 'win32') {
-      return { ok: false, message: '仅 Windows 支持系统屏保注册' }
-    }
+  async systemScreensaverRegistered(): Promise<Registration> {
     try {
-      const backup = this.config.get().screensaver.systemScreensaverBackup
-      if (backup !== null && Object.keys(backup).length > 0) {
-        for (const [name, value] of Object.entries(backup)) {
-          if (value === '') await deleteRegValue(name)
-          else await runReg('add', ['HKCU\\Control Panel\\Desktop', '/v', name, '/t', 'REG_SZ', '/d', value, '/f'])
-        }
-      } else {
-        await deleteRegValue('SCRNSAVE.EXE')
-        await runReg('add', ['HKCU\\Control Panel\\Desktop', '/v', 'ScreenSaveActive', '/t', 'REG_SZ', '/d', '0', '/f'])
-      }
-      this.config.update('screensaver', { systemScreensaverBackup: null })
-      return { ok: true, message: '已取消系统屏保注册(已恢复原设置)' }
-    } catch (error) {
-      return { ok: false, message: `取消失败:${error instanceof Error ? error.message : String(error)}` }
-    }
-  }
-
-  /** 当前是否已注册为系统屏保。 */
-  async systemScreensaverRegistered(): Promise<boolean> {
-    if (process.platform !== 'win32') return false
-    try {
-      const output = await new Promise<string>((resolve, reject) => {
-        execFile('reg', ['query', 'HKCU\\Control Panel\\Desktop', '/v', 'SCRNSAVE.EXE'], { windowsHide: true },
-          (error, stdout) => {
-            if (error) { reject(error); return }
-            resolve(stdout)
-          })
-      })
-      const match = /REG_SZ\s+(.*)$/m.exec(output)
-      return match !== null && match[1].trim() !== ''
+      const values = await this.registry.read()
+      const owner = saverOwner(values['SCRNSAVE.EXE'], this.systemScreensaverCommand())
+      return { owner, canRestore: owner === 'own' && this.restorableBackup() !== null }
     } catch {
-      return false
+      return { owner: 'unknown', canRestore: false }
+    }
+  }
+
+  /** 显式注册才可替换其它屏保，必须先持久化它的原设置。重复注册不备份自己。 */
+  async registerSystemScreensaver(): Promise<{ ok: boolean; message: string }> {
+    try {
+      const before = await this.registry.read()
+      const command = this.systemScreensaverCommand()
+      if (saverOwner(before['SCRNSAVE.EXE'], command) !== 'own') {
+        this.config.update('screensaver', { systemScreensaverBackup: before })
+      }
+      const timeout = Math.max(60, Math.round(this.getConfig().idleMinutes * 60))
+      await this.registry.write(before, {
+        'SCRNSAVE.EXE': command, ScreenSaveActive: '1', ScreenSaveTimeOut: String(timeout),
+      })
+      return { ok: true, message: `已注册为系统屏保，超时 ${timeout} 秒。` }
+    } catch {
+      return { ok: false, message: '无法完成注册，请检查原设置备份和系统屏保权限后重试。' }
+    }
+  }
+
+  async unregisterSystemScreensaver(): Promise<{ ok: boolean; message: string }> {
+    try {
+      const before = await this.registry.read()
+      if (saverOwner(before['SCRNSAVE.EXE'], this.systemScreensaverCommand()) !== 'own') {
+        return { ok: false, message: '当前系统屏保不属于本应用，已保留原设置。' }
+      }
+      const backup = this.restorableBackup()
+      if (!backup) return { ok: false, message: '缺少原设置备份，请在 Windows 屏幕保护程序设置中手动更改。' }
+      await this.registry.write(before, backup, true)
+      try {
+        this.config.update('screensaver', { systemScreensaverBackup: null })
+      } catch {
+        return { ok: false, message: '已恢复原屏保，但本地备份标记未清除。' }
+      }
+      return { ok: true, message: '已取消系统屏保注册并恢复原设置。' }
+    } catch {
+      return { ok: false, message: '无法恢复系统屏保，已保留原设置备份。请复核 Windows 设置。' }
     }
   }
 
   // ---- 内部 ----
 
   private registerIpc(): void {
-    ipcMain.handle('screensaver:getConfig', () => this.getConfig())
-    ipcMain.handle('screensaver:setConfig', (_event, patch: Partial<ScreensaverConfig>) => this.setConfig(patch))
+    const view = ({ enabled, idleMinutes }: ScreensaverConfig) => ({ enabled, idleMinutes })
+    ipcMain.handle('screensaver:getConfig', () => view(this.getConfig()))
+    ipcMain.handle('screensaver:setConfig', (_event, patch: Partial<ScreensaverConfig>) => view(this.setConfig(patch)))
     ipcMain.handle('screensaver:activate', async () => {
       try {
         return await this.activate()
@@ -283,7 +272,6 @@ export class ScreensaverController {
         throw error
       }
     })
-    ipcMain.handle('screensaver:deactivate', () => { this.deactivate() })
     ipcMain.handle('screensaver:registerSystem', () => this.registerSystemScreensaver())
     ipcMain.handle('screensaver:unregisterSystem', () => this.unregisterSystemScreensaver())
     ipcMain.handle('screensaver:systemRegistered', () => this.systemScreensaverRegistered())
@@ -315,45 +303,4 @@ export class ScreensaverController {
       }
     }
   }
-}
-
-function runReg(action: 'add', args: string[]): Promise<void> {
-  return new Promise((resolve, reject) => {
-    execFile('reg', [action, ...args], { windowsHide: true }, (error, stdout) => {
-      if (error) {
-        reject(new Error(stdout.trim() || error.message))
-        return
-      }
-      resolve()
-    })
-  })
-}
-
-/** 删除注册表值(值本就不存在时视为成功)。 */
-function deleteRegValue(name: string): Promise<void> {
-  return new Promise((resolve) => {
-    execFile('reg', ['delete', 'HKCU\\Control Panel\\Desktop', '/v', name, '/f'], { windowsHide: true }, () => {
-      resolve()
-    })
-  })
-}
-
-/** 读取屏保相关注册表值(缺失的值为空字符串)。 */
-async function queryDesktopRegistry(): Promise<Record<string, string>> {
-  const names = ['SCRNSAVE.EXE', 'ScreenSaveActive', 'ScreenSaveTimeOut']
-  const values: Record<string, string> = {}
-  for (const name of names) {
-    values[name] = await new Promise<string>((resolve) => {
-      execFile('reg', ['query', 'HKCU\\Control Panel\\Desktop', '/v', name], { windowsHide: true },
-        (error, stdout) => {
-          if (error) {
-            resolve('')
-            return
-          }
-          const match = /REG_SZ\s+(.*)$/m.exec(stdout)
-          resolve(match === null ? '' : match[1].trim())
-        })
-    })
-  }
-  return values
 }

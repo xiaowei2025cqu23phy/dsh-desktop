@@ -189,7 +189,6 @@ export function registerIpc(deps: IpcDeps): void {
   ipcMain.handle('bot:help', () => deps.commands?.fullHelp() ?? '(指令集不可用)')
 
   // ---- 外观 ----
-  ipcMain.handle('appearance:getConfig', () => deps.appearance.getConfig())
   ipcMain.handle('appearance:pickSource', async (_event, kind: string) => {
     if (!isWallpaperKind(kind)) throw new Error('未知的壁纸类型')
     return deps.appearance.pickSource(kind)
@@ -205,28 +204,6 @@ export function registerIpc(deps: IpcDeps): void {
   ipcMain.handle('appearance:setMask', (_event, mask: number) => deps.appearance.setMask(mask))
   ipcMain.handle('appearance:listPacks', () => deps.appearance.listPacks())
   ipcMain.handle('appearance:applyPack', (_event, id: string) => deps.appearance.applyPack(id))
-  // 指定端壁纸的 data URL + 布设偏移:供内嵌 harness Web UI 作为背景注入。
-  ipcMain.handle('appearance:wallpaperData', (_event, kind: string) => {
-    if (!isWallpaperKind(kind)) return { dataUrl: null, position: { x: 0.5, y: 0.5 } }
-    const spec = deps.appearance.getConfig()[kind]
-    const path = spec.path
-    if (path === null || !existsSync(path)) return { dataUrl: null }
-    const types: Record<string, string> = {
-      '.jpg': 'image/jpeg',
-      '.jpeg': 'image/jpeg',
-      '.png': 'image/png',
-      '.webp': 'image/webp',
-      '.gif': 'image/gif',
-      '.bmp': 'image/bmp',
-    }
-    const mime = types[extname(path).toLowerCase()]
-    if (mime === undefined) return { dataUrl: null }
-    const buffer = readFileSync(path)
-    // 防御性上限 20MB;渲染端注入前会用 canvas 压缩,避免超大 data URL 拖慢内嵌页面。
-    if (buffer.byteLength > 20 * 1024 * 1024) return { dataUrl: null }
-    return { dataUrl: `data:${mime};base64,${buffer.toString('base64')}`, position: spec.position }
-  })
-
   // ---- 更新 ----
   if (deps.updater !== undefined) {
     const updater = deps.updater
@@ -289,6 +266,32 @@ export function registerIpc(deps: IpcDeps): void {
     } catch (error) {
       return { ok: false, target, copied: [], error: error instanceof Error ? error.message : String(error) }
     }
+  })
+}
+
+/** 独立屏保也只需读取外观，不依赖服务、机器人或设置写入通道。 */
+export function registerWallpaperIpc(appearance: AppearanceManager): void {
+  ipcMain.handle('appearance:getConfig', () => appearance.getConfig())
+  // 指定端壁纸的 data URL + 布设偏移:供内嵌 harness Web UI 作为背景注入。
+  ipcMain.handle('appearance:wallpaperData', (_event, kind: string) => {
+    if (!isWallpaperKind(kind)) return { dataUrl: null, position: { x: 0.5, y: 0.5 } }
+    const spec = appearance.getConfig()[kind]
+    const path = spec.path
+    if (path === null || !existsSync(path)) return { dataUrl: null }
+    const types: Record<string, string> = {
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.png': 'image/png',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.bmp': 'image/bmp',
+    }
+    const mime = types[extname(path).toLowerCase()]
+    if (mime === undefined) return { dataUrl: null }
+    const buffer = readFileSync(path)
+    // 防御性上限 20MB;渲染端注入前会用 canvas 压缩,避免超大 data URL 拖慢内嵌页面。
+    if (buffer.byteLength > 20 * 1024 * 1024) return { dataUrl: null }
+    return { dataUrl: `data:${mime};base64,${buffer.toString('base64')}`, position: spec.position }
   })
 }
 

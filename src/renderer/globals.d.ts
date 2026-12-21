@@ -157,7 +157,7 @@ interface DesktopApi {
     activate(): Promise<void>
     registerSystem(): Promise<{ ok: boolean; message: string }>
     unregisterSystem(): Promise<{ ok: boolean; message: string }>
-    systemRegistered(): Promise<boolean>
+    systemRegistered(): Promise<{ owner: 'own' | 'other' | 'unset' | 'unknown'; canRestore: boolean }>
   }
   remote: {
     getConfig(): Promise<RemoteConfigView>
