@@ -30,10 +30,10 @@ export function webPatchIndex(command: string, args: string[]): number | undefin
 }
 
 /** 与 dsh-home-paths 一致，子进程以自己的工作目录解析相对路径。 */
-function webProfile(home: string | undefined, cwd: string): string {
+export function resolvedDshHome(home: string | undefined, cwd: string): string {
   const path = home?.trim() ? home : '~/.dsh'
   const expanded = /^~(?:[\\/]|$)/.test(path) ? join(homedir(), path.slice(1)) : path
-  return resolve(cwd, expanded, 'profiles', 'web')
+  return resolve(cwd, expanded)
 }
 
 function readBundle(dir: string) {
@@ -53,7 +53,7 @@ function readBundle(dir: string) {
  * 既有本地安装、符号链接及用户修改过的副本都不能被覆盖。
  */
 export function installSettingsBundle(source: string, home: string | undefined, cwd: string): string | undefined {
-  const profile = webProfile(home, cwd)
+  const profile = join(resolvedDshHome(home, cwd), 'profiles', 'web')
   const manifest = join(profile, 'package.json')
   if (existsSync(manifest)) {
     const pkg = JSON.parse(readFileSync(manifest, 'utf8'))

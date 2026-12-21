@@ -2,15 +2,15 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { closeSync, mkdirSync, openSync, readSync, unlinkSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readSync, unlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
 import { HarnessClient, HarnessError } from './client'
 import type { HarnessConfig } from './config'
 import { HARNESS_VERSION } from './rpc-protocol'
-import { installSettingsBundle, webPatchIndex } from './settings-bundle'
+import { installSettingsBundle, resolvedDshHome, webPatchIndex } from './settings-bundle'
 
 export type HarnessState = 'idle' | 'starting' | 'running' | 'stopping' | 'stopped' | 'error'
 
@@ -27,6 +27,22 @@ export interface HarnessStatus {
   managed: boolean
   pid: number | null
   modelsRevision: number
+}
+
+interface LaunchDiagnostics {
+  launcher: 'node' | 'npx' | 'dsh' | 'custom'
+  externalNode: string | null
+  nodeSource: 'command' | 'PATH' | null
+  dshHome: string
+  settings: 'patch' | 'profile' | 'fallback' | 'off'
+  settingsReason: string | null
+}
+
+/** 路径探测不能误执行工作区或应用目录里同名的 node。 */
+function nodeFromPath(): string | undefined {
+  const binary = process.platform === 'win32' ? 'node.exe' : 'node'
+  return (process.env.PATH ?? '').split(delimiter).map(dir => dir.replace(/^"(.*)"$/, '$1'))
+    .filter(isAbsolute).map(dir => join(dir, binary)).find(path => existsSync(path))
 }
 
 interface ManagedProcess {
@@ -47,7 +63,13 @@ export class HarnessManager extends EventEmitter {
   private restartTimer?: NodeJS.Timeout
   private restartAttempts = 0
   private transition = Promise.resolve()
-  private settingsDisabled = false
+  private settingsFailure: string | null = null
+  private launch: LaunchDiagnostics | null = null
+
+  /** 只报告本次实际选择的启动方式，绝不为诊断重放用户自定义命令或参数。 */
+  runtimeDiagnostics(): LaunchDiagnostics | null {
+    return this.launch ? { ...this.launch } : null
+  }
 
   constructor(private config: HarnessConfig, private readonly settingsBundle?: string) {
     super()
@@ -106,7 +128,7 @@ export class HarnessManager extends EventEmitter {
   restart(): Promise<void> {
     this.transition = this.transition.then(async () => {
       await this.stopManaged()
-      this.settingsDisabled = false
+      this.settingsFailure = null
       this.spawnManaged()
     })
     return this.transition
@@ -135,6 +157,7 @@ export class HarnessManager extends EventEmitter {
 
   private spawnManaged(): void {
     if (this.current) return
+    this.launch = null
     clearTimeout(this.restartTimer)
     this.restartTimer = undefined
     // npx/CLI 在 Windows 使用管道时可能不输出登录 URL。每次独占新文件，避免复用旧凭据。
@@ -152,15 +175,25 @@ export class HarnessManager extends EventEmitter {
       delete env.DSH_SESSION_ID
       delete env.DSH_PROFILE_DIR
       delete env.DSH_PROFILE
-      this.log(`启动托管服务 ${template}`)
-      const installing = /(?:^|[\\/])npx(?:\.cmd)?$/i.test(command) && args.includes(`@deepseek-ai/dsh@${HARNESS_VERSION}`)
+      const launcher = /(?:^|[\\/])node(?:\.exe)?$/i.test(command) ? 'node'
+        : /(?:^|[\\/])npx(?:\.cmd)?$/i.test(command) ? 'npx'
+          : /(?:^|[\\/])dsh(?:\.cmd)?$/i.test(command) ? 'dsh' : 'custom'
+      const launch: LaunchDiagnostics = {
+        launcher, externalNode: null, nodeSource: launcher === 'node' ? 'command' : launcher === 'custom' ? null : 'PATH',
+        dshHome: resolvedDshHome(env.DSH_HOME, cwd),
+        settings: this.settingsBundle ? 'fallback' : 'off',
+        settingsReason: this.settingsFailure ?? (this.settingsBundle ? '自定义命令不支持自动注入设置插件' : null),
+      }
+      this.launch = launch
+      this.log(`启动托管服务（${launcher}）`)
+      const installing = launcher === 'npx' && args.includes(`@deepseek-ai/dsh@${HARNESS_VERSION}`)
       if (installing) {
         this.log('首次安装固定版本可能需要几分钟，请等待 dsh web 报告地址')
         env.npm_config_prefer_offline ??= 'true'
       }
       let testingSettings = false
       const index = webPatchIndex(command, args)
-      if (this.settingsBundle && !this.settingsDisabled && index !== undefined) {
+      if (this.settingsBundle && !this.settingsFailure && index !== undefined) {
         try {
           const patch = installSettingsBundle(this.settingsBundle, env.DSH_HOME, cwd)
           if (patch) {
@@ -169,7 +202,10 @@ export class HarnessManager extends EventEmitter {
             testingSettings = true
             this.log('本次启动加载桌面端设置插件')
           }
+          launch.settings = patch ? 'patch' : 'profile'
+          launch.settingsReason = null
         } catch (error) {
+          launch.settingsReason = error instanceof Error ? error.message : String(error)
           this.log(`桌面端设置插件不可用，保留本地设置抽屉。原因 ${String(error)}`)
         }
       }
@@ -187,6 +223,15 @@ export class HarnessManager extends EventEmitter {
       }
       const run: ManagedProcess = { child, file, offset: 0, partial: Buffer.alloc(0), testingSettings }
       this.current = run
+      // npx 和 dsh 启动器可能另外选择解释器，将 PATH 探测与直启的 Node 明确区分。
+      const node = launch.nodeSource === 'command' ? command : launch.nodeSource === 'PATH' ? nodeFromPath() : null
+      if (node) {
+        const probeEnv = { ...env }
+        delete probeEnv.NODE_OPTIONS
+        execFile(node, ['--version'], { cwd, env: probeEnv, windowsHide: true, timeout: 4000 }, (error, stdout) => {
+          if (!error && /^v\d+\.\d+\.\d+$/.test(stdout.trim())) launch.externalNode = stdout.trim()
+        })
+      }
       // stderr 只供诊断。即使包含形似启动行的警告，也不能成为登录目的地。
       if (child.stderr) {
         createInterface({ input: child.stderr }).on('line', (line) => {
@@ -215,7 +260,7 @@ export class HarnessManager extends EventEmitter {
     run.endpoint?.client.dispose()
     this.log(reason)
     if (run.testingSettings) {
-      this.retryWithoutSettings()
+      this.retryWithoutSettings(reason)
       return
     }
     if (!this.config.restartOnCrash) {
@@ -228,8 +273,8 @@ export class HarnessManager extends EventEmitter {
   }
 
   /** 启动失败时只移除桌面端自己的叠加层。自动重启沿用降级状态，手动重启再尝试。 */
-  private retryWithoutSettings(): void {
-    this.settingsDisabled = true
+  private retryWithoutSettings(reason: string): void {
+    this.settingsFailure = reason
     this.log('服务未就绪，将不带桌面端设置插件重试。可从顶栏打开本地设置。')
     this.spawnManaged()
   }
@@ -256,7 +301,7 @@ export class HarnessManager extends EventEmitter {
         if (run.testingSettings) {
           this.log(error)
           await this.stopManaged()
-          this.retryWithoutSettings()
+          this.retryWithoutSettings(error)
         } else await this.stopManaged(error)
       })
       return

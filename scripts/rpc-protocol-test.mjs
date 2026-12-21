@@ -309,6 +309,11 @@ try {
   assert.equal(manager.webUiUrl(), null)
   await manager.start()
   await until('测试进程就绪', () => hub.isConnected())
+  await until('外部 Node 版本', () => manager.runtimeDiagnostics()?.externalNode)
+  assert.deepEqual(manager.runtimeDiagnostics(), {
+    launcher: 'node', externalNode: process.version, nodeSource: 'command', dshHome: temp,
+    settings: 'off', settingsReason: null,
+  })
   const first = manager.client()
   assert.equal(first, manager.client())
   await until('等待提问', () => activities.get('activity-live-s1')?.status === 'waiting')
@@ -346,6 +351,10 @@ try {
     await until('不带设置插件重新启动', () => fallback.state === 'running', 20000)
     assert.equal(fallback.logs.filter(line => line.includes('不带桌面端设置插件重试')).length, 1)
     assert.ok(fallback.logs.some(line => line.includes('退出 (42)')))
+    const runtime = fallback.runtimeDiagnostics()
+    assert.equal(runtime.settings, 'fallback')
+    assert.match(runtime.settingsReason, /退出 \(42\)/)
+    assert.equal(runtime.externalNode, process.version)
   } finally {
     await fallback.stop()
   }

@@ -42,13 +42,13 @@ function redact(value: unknown): unknown {
 
 export function collectDiagnostics(deps: DiagnosticsDeps): Record<string, unknown> {
   return redact({
-    schemaVersion: 1,
+    schemaVersion: 2,
     collectedAt: new Date().toISOString(),
     app: { version: app.getVersion(), electron: process.versions.electron, node: process.versions.node },
     system: { platform: platform(), release: release(), hostname: hostname() },
     configPath: deps.config.filePath(),
-    harness: { status: deps.harness.status(), logs: deps.harness.logs.slice(-80) },
-    gateway: deps.gateway === undefined ? null : { config: deps.gateway.getConfig(), addresses: deps.gateway.lanAddresses() },
+    harness: { status: deps.harness.status(), launch: deps.harness.runtimeDiagnostics(), logs: deps.harness.logs.slice(-80) },
+    gateway: deps.gateway === undefined ? null : deps.gateway.state(),
     qq: deps.qqBot === undefined ? null : { started: deps.qqBot.isStarted(), diag: deps.qqBot.diag() },
     telegram: deps.telegramBot === undefined ? null : { started: deps.telegramBot.isStarted(), diag: deps.telegramBot.diag() },
   }) as Record<string, unknown>

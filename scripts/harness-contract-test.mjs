@@ -55,7 +55,7 @@ for (const key of Object.keys(process.env)) {
   if (/^DSH_|DEEPSEEK|API_KEY|^OPENAI|^ANTHROPIC/i.test(key)) delete process.env[key]
 }
 Object.assign(process.env, {
-  DSH_HOME: home, USERPROFILE: temp, HOME: temp, TEMP: temp, TMP: temp, TMPDIR: temp,
+  DSH_HOME: home, USERPROFILE: temp, HOME: temp, APPDATA: temp, LOCALAPPDATA: temp, TEMP: temp, TMP: temp, TMPDIR: temp,
   NO_PROXY: '127.0.0.1,localhost',
 })
 
@@ -148,6 +148,12 @@ try {
   await until('启动 URL 和鉴权', () => harness.state === 'running', 22 * 60_000)
   const client = harness.client()
   assert.ok(harness.logs.some(line => line.includes('本次启动加载桌面端设置插件')))
+  const launch = harness.runtimeDiagnostics()
+  assert.equal(launch.settings, 'patch')
+  assert.equal(launch.settingsReason, null)
+  assert.equal(launch.dshHome, home)
+  assert.match(launch.externalNode, /^v\d+\./)
+  console.log('✓ 启动诊断', launch.launcher, launch.externalNode, launch.nodeSource, launch.settings)
   assert.ok(!harness.logs.some(line => line.includes('不带桌面端设置插件重试')))
   assert.ok(!readFileSync(join(home, 'profiles/web/package.json'), 'utf8').includes('@dsh-desktop/settings'))
   assert.match(client.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/)

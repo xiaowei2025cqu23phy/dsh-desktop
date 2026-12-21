@@ -23,7 +23,10 @@ function runIsolated() {
   try {
     for (const path of [home, data, cwd]) mkdirSync(path)
     const bin = process.env.DSH_DESKTOP_DSH_BIN
-    const command = bin ? `"${process.execPath}" "${resolve(bin)}" web` : undefined
+    const bare = process.argv.includes('--without-patch')
+    if (bare) assert.ok(bin, '--without-patch 需要 DSH_DESKTOP_DSH_BIN')
+    // 额外的 Node 参数使该自定义命令走真实的无补丁路径。
+    const command = bin ? `"${process.execPath}" ${bare ? '--no-warnings ' : ''}"${resolve(bin)}" web --port 0 --no-open` : undefined
     writeFileSync(join(data, 'config.json'), JSON.stringify({
       harness: { command, cwd, dshHome: home, autoStart: true, restartOnCrash: false },
       remote: { enabled: false }, updater: { autoCheck: false },
@@ -35,7 +38,9 @@ function runIsolated() {
     Object.assign(env, {
       DSH_HOME: home, DSH_AGENTS_HOME: join(dir, 'agents'), DSH_SETTINGS_TEST_DIR: dir,
       DSH_TEST_SCREENSHOTS: process.env.DSH_TEST_SCREENSHOTS ?? '',
-      USERPROFILE: dir, HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir,
+      DSH_TEST_ASAR: process.env.DSH_DESKTOP_TEST_ASAR ? resolve(process.env.DSH_DESKTOP_TEST_ASAR) : '',
+      DSH_TEST_DIRECT: bin ? process.version : '', DSH_TEST_BARE: bare ? '1' : '',
+      USERPROFILE: dir, HOME: dir, APPDATA: dir, LOCALAPPDATA: dir, TEMP: dir, TMP: dir, TMPDIR: dir,
     })
     const result = spawnSync(String(require('electron')), [filename], {
       cwd: root, env, windowsHide: true, stdio: 'inherit', timeout: 26 * 60_000,
@@ -82,7 +87,8 @@ async function exercise(app, dir) {
       }
     })
   })
-  require('../dist/main/index.js')
+  const appRoot = process.env.DSH_TEST_ASAR || root
+  require(join(appRoot, 'dist/main/index.js'))
   await app.whenReady()
   assert.equal(app.getPath('userData'), join(dir, 'DeepSeek Harness Desktop-dev'))
   const snapshot = async name => {
@@ -106,6 +112,30 @@ async function exercise(app, dir) {
       return guest && !guest.isLoading() && guest.getURL().startsWith('http://127.0.0.1:')
     }, 22 * 60_000)
     assert.equal(await visible('harness-view'), true)
+    const diag = await desktop('window.dshDesktop.diagnostics.collect()')
+    assert.equal(diag.schemaVersion, 2)
+    const { launch } = diag.harness
+    if (process.env.DSH_TEST_DIRECT) {
+      assert.equal(launch.externalNode, process.env.DSH_TEST_DIRECT)
+      assert.equal(launch.launcher, 'node')
+      assert.equal(launch.nodeSource, 'command')
+    }
+    assert.ok(!Object.hasOwn(launch, 'command'))
+    assert.doesNotMatch(JSON.stringify(diag), /[?&]token=[a-zA-Z0-9_-]{20}/)
+    console.log('✓ 启动诊断', launch.launcher, launch.externalNode, launch.settings)
+    if (process.env.DSH_TEST_BARE) {
+      assert.equal(launch.settings, 'fallback')
+      assert.match(launch.settingsReason, /自定义命令/)
+      await until('无补丁的官方设置入口', () => web('!!document.querySelector(\'[data-slot="sidebar.settings"]\')'), 90000)
+      await click('btn-drawer')
+      await until('无补丁本地抽屉', () => visible('drawer-nav'))
+      assert.deepEqual(failures, [])
+      console.log('✓ 未注入设置补丁时仍可进入官方页面及本地抽屉')
+      writeFileSync(join(dir, 'passed'), 'ok')
+      return
+    }
+    assert.equal(launch.settings, 'patch')
+    assert.equal(launch.settingsReason, null)
     assert.equal(await desktop('document.querySelector("#main-nav, #view-workbench, #view-workspaces, #topbar-status, #activity-detail")'), null)
     assert.equal(await visible('pet-canvas'), false)
     assert.equal(await guest.executeJavaScript('typeof window.dshDesktop'), 'undefined')

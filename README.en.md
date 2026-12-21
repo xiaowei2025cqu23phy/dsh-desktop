@@ -36,7 +36,7 @@ node --version
 npx --version
 ```
 
-> Node.js 26.8.1 also worked in local tests, but it falls below the declared minimum for 26.x. Use a version in the supported range for a fresh install.
+> See the [Windows x64 recovery guide (Chinese)](docs/RECOVERY.md) to archive the desktop ZIP, Node 26.13.1, rc.4 dependencies, a version manifest and checksums for offline startup.
 
 ### Choose a package
 
@@ -135,7 +135,7 @@ At the limit, you can choose to receive a warning or block new tasks from starti
 
 - **Harness service** starts with the app on a port assigned by the OS and restarts after a crash. Change the working directory or `DSH_HOME`, read the logs or restart the service here.
 - **Backup and restore** shares only window size, wallpaper mask, idle screensaver, notification and update preferences. Normal imports use the same list. Keep local backups private. They may contain paths, commands, tasks, chat IDs and workspace notes. Only restore trusted local backups because commands and scheduled tasks may run. Both imports preserve current credentials, access permissions and system screensaver backups. Manual backups omit the gateway token, QQ AppSecret and Telegram token. Back up sessions and wallpaper files separately.
-- **Diagnostics and support** collects and exports a redacted report. Review hostnames, paths, network addresses and log entries before sharing it.
+- **Diagnostics and support** shows the external Node version, launch method, data directory and settings fallback reason in a redacted report. Review hostnames, paths, network addresses and log entries before sharing it.
 - **Software updates** checks GitHub Releases at startup or on demand. When an update is available, open the download page to install it yourself.
 
 ## Privacy

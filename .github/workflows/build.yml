@@ -51,6 +51,7 @@ jobs:
         run: npm test
 
   build-windows:
+    needs: test
     runs-on: windows-latest
     timeout-minutes: 40
     permissions:
@@ -75,7 +76,10 @@ jobs:
         run: npm run build
 
       - name: Package (installer + zip)
-        run: npx electron-builder --win nsis zip
+        run: npx electron-builder --win nsis zip --publish never
+
+      - name: Validate unpacked runtime from this build
+        run: node scripts/pack-sanity-test.mjs --unpacked release/win-unpacked
 
       - name: Create release if missing
         if: startsWith(github.ref, 'refs/tags/')

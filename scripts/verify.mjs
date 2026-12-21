@@ -13,7 +13,7 @@
  *   5. 离线测试套件(npm test)
  *
  * 用法:node scripts/verify.mjs [--fast]
- *   --fast  跳过构建与测试,只跑类型检查与 lint(改动文档时够用)
+ *   --fast  只跑类型检查与脚本 checkJs，跳过构建、lint 和测试
  */
 
 import { spawnSync } from 'node:child_process'

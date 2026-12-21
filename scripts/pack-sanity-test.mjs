@@ -10,12 +10,13 @@
  * 文件都在、只是解析不到依赖,是这类问题的典型形态。同理也要真的 resolve('ws')。
  *
  * 用法:node scripts/pack-sanity-test.mjs(需先 npm run pack*)
- *      产物不存在时跳过(不阻断纯源码开发)。
+ *      纯源码开发时无产物可跳过。指定 --unpacked DIR 后缺少当次产物必须失败。
  */
 
 import { createRequire } from 'node:module'
 import { existsSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, resolve, sep } from 'node:path'
+import { parseArgs } from 'node:util'
 
 let failures = 0
 function check(name, actual, expected) {
@@ -25,10 +26,13 @@ function check(name, actual, expected) {
   else { failures++; console.log(`✗ ${name}\n    期望 ${e}\n    实际 ${a}`) }
 }
 
-const unpacked = resolve('release/win-unpacked/resources/app.asar.unpacked')
-const asar = resolve('release/win-unpacked/resources/app.asar')
+const { values } = parseArgs({ options: { unpacked: { type: 'string' } } })
+const dir = resolve(values.unpacked ?? 'release/win-unpacked')
+const unpacked = join(dir, 'resources/app.asar.unpacked')
+const asar = join(dir, 'resources/app.asar')
 
 if (!existsSync(asar)) {
+  if (values.unpacked !== undefined) throw new Error('当次打包产物缺失 ' + asar)
   console.log('· 未找到打包产物(release/win-unpacked),跳过本测试')
   console.log('  先跑 npm run pack:portable 再验证')
   process.exit(0)
@@ -55,7 +59,7 @@ if (existsSync(sdkEntry)) {
 
   let wsResolved = null
   try { wsResolved = requireFromSdk.resolve('ws') } catch { /* 下面断言失败 */ }
-  check('从 SDK 位置可解析 ws', wsResolved !== null, true)
+  check('SDK 从解包目录本身解析 ws', wsResolved?.startsWith(wsDir + sep) ?? false, true)
 }
 
 // ---- 3. asar 里不应再有"本该解包"的包(否则说明 asarUnpack 漏了) ----
